@@ -34,18 +34,27 @@ import type {
   TypeFilter,
 } from '../types/finance';
 import type { Theme } from '../lib/theme';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   getPreviewCosts,
   createPreviewCostsBatch,
   updatePreviewCost,
   deletePreviewCost,
   isPinEnabled,
-  getCostRecurrenceMetaMap,
-  setCostRecurrenceMeta,
   getUserSalary,
   saveUserSalary,
 } from '../lib/storage';
+import {
+  createFirestoreCostsBatch,
+  createNextFirestoreRecurringCycle,
+  deleteFirestoreCost,
+  fetchFirestoreSalary,
+  getCachedFirestoreCosts,
+  saveFirestoreSalary,
+  subscribeUserCosts,
+  toggleFirestoreCostPaid,
+  toggleFirestoreCostRecurring,
+  updateFirestoreCostDetails,
+} from '../lib/firestoreCosts';
 import {
   formatCentsToInput,
   formatCurrencyBRL,
@@ -54,7 +63,6 @@ import {
   getCostType,
   getDueStatusInfo,
   getFrequencyLabel,
-  getNextCycleDate,
   getTodayISO,
   isCostRecurring,
   numberToInputDisplay,
@@ -151,6 +159,8 @@ export function Dashboard({
   const [salaryInputDisplay, setSalaryInputDisplay] = useState('');
   const [savingSalary, setSavingSalary] = useState(false);
 
+  const isCloudMode = !user.isPreview;
+
   useEffect(() => {
     if (user.monthly_salary && user.monthly_salary > 0) {
       setSalary(user.monthly_salary);
@@ -189,10 +199,8 @@ export function Dashboard({
       setSalary(nextSalary);
       saveUserSalary(user.id, nextSalary);
 
-      if (isSupabaseConfigured && supabase && !user.isPreview) {
-        await supabase.auth.updateUser({
-          data: { monthly_salary: nextSalary },
-        });
+      if (isCloudMode) {
+        await saveFirestoreSalary(user.id, nextSalary);
       }
 
       setEditingSalary(false);
@@ -201,229 +209,60 @@ export function Dashboard({
           ? `Salário base atualizado para ${formatCurrencyBRL(nextSalary)}.`
           : 'Salário base removido.'
       );
+    } catch {
+      showToast('Não foi possível salvar o salário na nuvem agora.');
     } finally {
       setSavingSalary(false);
     }
   };
 
-  const hydrateCostRecord = useCallback((row: FixedCost): FixedCost => {
-    const metaMap = getCostRecurrenceMetaMap();
-    const meta = metaMap[row.id];
-    const recurring =
-      typeof row.is_recurring === 'boolean'
-        ? row.is_recurring
-        : meta?.is_recurring ?? row.recurrence === 'mensal';
-    const freq = row.frequency ?? meta?.frequency ?? 'mensal';
-    const autoRenew =
-      typeof row.auto_renew === 'boolean'
-        ? row.auto_renew
-        : meta?.auto_renew ?? (row.recurrence === 'mensal');
-    const resolvedType = row.cost_type ?? meta?.cost_type ?? 'fixo';
-
-    return {
-      ...row,
-      cost_type: resolvedType,
-      amount: Number(row.amount),
-      is_recurring: recurring,
-      frequency: freq,
-      auto_renew: autoRenew,
-    };
-  }, []);
-
-  const fetchCosts = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
-    try {
-      if (!isSupabaseConfigured || !supabase || user.isPreview) {
-        setCosts(getPreviewCosts(user.id));
-        return;
-      }
-
-      const { data, error } = await supabase
-        .from('fixed_costs')
-        .select('*')
-        .eq('user_id', user.id)
-        .order('due_date', { ascending: true });
-
-      if (error) {
-        if (error.code === '42P01' || error.message.includes('fixed_costs')) {
-          setLoadError(
-            'Tabela "fixed_costs" não encontrada no Supabase. Execute o script SQL do guia no Supabase SQL Editor.'
-          );
-        } else {
-          setLoadError('Não foi possível carregar seus lançamentos.');
-        }
-        return;
-      }
-
-      setCosts((data ?? []).map((row) => hydrateCostRecord(row as FixedCost)));
-    } finally {
-      setLoading(false);
-    }
-  }, [user.id, user.isPreview, hydrateCostRecord]);
-
   useEffect(() => {
-    void fetchCosts();
-  }, [fetchCosts]);
+    setLoadError(null);
 
-  const insertSupabaseRows = async (
-    rows: Array<{
-      user_id: string;
-      description: string;
-      category: FixedCost['category'];
-      cost_type: FixedCost['cost_type'];
-      amount: number;
-      due_date: string;
-      recurrence: FixedCost['recurrence'];
-      frequency: FixedCost['frequency'];
-      auto_renew: boolean;
-      is_paid: boolean;
-      paid_at?: string | null;
-    }>
-  ): Promise<FixedCost[]> => {
-    if (!supabase) return [];
-
-    const firstAttempt = await supabase.from('fixed_costs').insert(rows).select();
-
-    if (!firstAttempt.error && firstAttempt.data) {
-      return firstAttempt.data.map((r) => {
-        const hydrated = hydrateCostRecord(r as FixedCost);
-        setCostRecurrenceMeta(hydrated.id, {
-          is_recurring: hydrated.recurrence === 'mensal',
-          frequency: hydrated.frequency ?? 'mensal',
-          auto_renew: hydrated.auto_renew ?? true,
-          cost_type: hydrated.cost_type ?? 'fixo',
-        });
-        return hydrated;
-      });
+    if (!isCloudMode) {
+      setCosts(getPreviewCosts(user.id));
+      setLoading(false);
+      return;
     }
 
-    const isMissingColumn =
-      firstAttempt.error?.code === '42703' ||
-      firstAttempt.error?.code === 'PGRST204' ||
-      firstAttempt.error?.message.includes('column');
+    const cached = getCachedFirestoreCosts(user.id);
+    if (cached) {
+      setCosts(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
 
-    if (isMissingColumn) {
-      const strippedRows = rows.map(
-        ({ frequency: _f, auto_renew: _a, cost_type: _ct, ...base }) => base
-      );
-      const fallbackAttempt = await supabase
-        .from('fixed_costs')
-        .insert(strippedRows)
-        .select();
-
-      if (fallbackAttempt.error) {
-        throw new Error(fallbackAttempt.error.message);
+    const unsubscribe = subscribeUserCosts(
+      user.id,
+      (items) => {
+        setCosts(items);
+        setLoading(false);
+        setLoadError(null);
+      },
+      () => {
+        if (!cached) {
+          setLoadError('Não foi possível carregar seus lançamentos na nuvem.');
+        }
+        setLoading(false);
       }
+    );
 
-      return (fallbackAttempt.data ?? []).map((r, idx) => {
-        const source = rows[idx];
-        setCostRecurrenceMeta(r.id, {
-          is_recurring: source.recurrence === 'mensal',
-          frequency: source.frequency ?? 'mensal',
-          auto_renew: source.auto_renew,
-          cost_type: source.cost_type ?? 'fixo',
-        });
-        return hydrateCostRecord({
-          ...(r as FixedCost),
-          cost_type: source.cost_type,
-          is_recurring: source.recurrence === 'mensal',
-          frequency: source.frequency,
-          auto_renew: source.auto_renew,
-        });
-      });
-    }
-
-    throw new Error(firstAttempt.error?.message ?? 'Erro ao salvar lançamento.');
-  };
-
-  const updateSupabaseRow = async (
-    id: string,
-    patch: Partial<FixedCost>
-  ): Promise<FixedCost | null> => {
-    if (!supabase) return null;
-
-    const firstAttempt = await supabase
-      .from('fixed_costs')
-      .update(patch)
-      .eq('id', id)
-      .eq('user_id', user.id)
-      .select()
-      .single();
-
-    if (!firstAttempt.error && firstAttempt.data) {
-      const hydrated = hydrateCostRecord(firstAttempt.data as FixedCost);
-      setCostRecurrenceMeta(id, {
-        is_recurring: isCostRecurring(hydrated),
-        frequency: hydrated.frequency ?? 'mensal',
-        auto_renew: hydrated.auto_renew ?? false,
-        cost_type: hydrated.cost_type ?? 'fixo',
-      });
-      return hydrated;
-    }
-
-    const isMissingColumn =
-      firstAttempt.error?.code === '42703' ||
-      firstAttempt.error?.code === 'PGRST204' ||
-      firstAttempt.error?.message.includes('column');
-
-    if (isMissingColumn) {
-      const {
-        is_recurring: _ir,
-        frequency: _fr,
-        auto_renew: _ar,
-        cost_type: _ct,
-        ...basePatch
-      } = patch;
-
-      let rowData = null;
-      if (Object.keys(basePatch).length > 0) {
-        const fallbackAttempt = await supabase
-          .from('fixed_costs')
-          .update(basePatch)
-          .eq('id', id)
-          .eq('user_id', user.id)
-          .select()
-          .single();
-        if (fallbackAttempt.error) throw new Error(fallbackAttempt.error.message);
-        rowData = fallbackAttempt.data;
-      }
-
-      const existing = costs.find((c) => c.id === id);
-      const nextRecurring = patch.is_recurring ?? existing?.is_recurring ?? false;
-      const nextFreq = patch.frequency ?? existing?.frequency ?? 'mensal';
-      const nextAuto = patch.auto_renew ?? existing?.auto_renew ?? false;
-      const nextType = patch.cost_type ?? existing?.cost_type ?? 'fixo';
-
-      setCostRecurrenceMeta(id, {
-        is_recurring: nextRecurring,
-        frequency: nextFreq,
-        auto_renew: nextAuto,
-        cost_type: nextType,
+    void fetchFirestoreSalary(user.id)
+      .then((cloudSalary) => {
+        if (cloudSalary !== null && cloudSalary > 0) {
+          setSalary(cloudSalary);
+        }
+      })
+      .catch(() => {
+        // Ignore silent salary read errors if user_settings doc doesn't exist yet
       });
 
-      if (rowData) {
-        return hydrateCostRecord({
-          ...(rowData as FixedCost),
-          cost_type: nextType,
-          is_recurring: nextRecurring,
-          frequency: nextFreq,
-          auto_renew: nextAuto,
-        });
-      }
-      return existing
-        ? {
-            ...existing,
-            ...patch,
-          }
-        : null;
-    }
-
-    throw new Error(firstAttempt.error?.message ?? 'Erro ao atualizar registro.');
-  };
+    return () => unsubscribe();
+  }, [user.id, isCloudMode]);
 
   const handleSaveCost = async (input: FixedCostInput, existingId?: string) => {
-    if (!isSupabaseConfigured || !supabase || user.isPreview) {
+    if (!isCloudMode) {
       if (existingId) {
         const updated = updatePreviewCost(user.id, existingId, {
           description: input.description,
@@ -457,44 +296,9 @@ export function Dashboard({
     }
 
     if (existingId) {
-      const updated = await updateSupabaseRow(existingId, {
-        description: input.description,
-        category: input.category,
-        cost_type: input.cost_type,
-        amount: input.amount,
-        due_date: input.due_date,
-        recurrence: input.is_recurring ? 'mensal' : 'unica',
-        frequency: input.frequency,
-        auto_renew: input.auto_renew,
-      });
-      if (updated) {
-        setCosts((prev) => prev.map((c) => (c.id === existingId ? updated : c)));
-      }
+      await updateFirestoreCostDetails(existingId, input);
     } else {
-      const count = input.is_recurring ? Math.max(1, input.repeat_count ?? 1) : 1;
-      const rowsToInsert = [];
-      let cursorDate = input.due_date;
-
-      for (let i = 0; i < count; i++) {
-        const paidFirst = i === 0 && Boolean(input.is_paid);
-        rowsToInsert.push({
-          user_id: user.id,
-          description: input.description,
-          category: input.category,
-          cost_type: input.cost_type,
-          amount: input.amount,
-          due_date: cursorDate,
-          recurrence: (input.is_recurring ? 'mensal' : 'unica') as FixedCost['recurrence'],
-          frequency: input.frequency,
-          auto_renew: input.is_recurring ? input.auto_renew : false,
-          is_paid: paidFirst,
-          paid_at: paidFirst ? new Date().toISOString() : null,
-        });
-        cursorDate = getNextCycleDate(cursorDate, input.frequency);
-      }
-
-      const createdBatch = await insertSupabaseRows(rowsToInsert);
-      setCosts((prev) => [...createdBatch, ...prev]);
+      const createdBatch = await createFirestoreCostsBatch(user.id, input);
       if (createdBatch.length > 1) {
         showToast(
           `${createdBatch.length} lançamentos recorrentes criados (${getFrequencyLabel(input.frequency).toLowerCase()}).`
@@ -512,7 +316,7 @@ export function Dashboard({
     setBusyRowId(cost.id);
     const paidAt = nextPaid ? new Date().toISOString() : null;
     try {
-      if (!isSupabaseConfigured || !supabase || user.isPreview) {
+      if (!isCloudMode) {
         const updated = updatePreviewCost(user.id, cost.id, {
           is_paid: nextPaid,
           paid_at: paidAt,
@@ -523,57 +327,36 @@ export function Dashboard({
         return;
       }
 
-      const updated = await updateSupabaseRow(cost.id, {
-        is_paid: nextPaid,
-        paid_at: paidAt,
-      });
-      if (updated) {
-        setCosts((prev) => prev.map((c) => (c.id === cost.id ? updated : c)));
-      }
+      await toggleFirestoreCostPaid(cost.id, nextPaid);
     } finally {
       setBusyRowId(null);
     }
   };
 
   const createNextRecurringCycle = async (cost: FixedCost): Promise<string> => {
-    const freq = cost.frequency ?? 'mensal';
-    const nextDueDate = getNextCycleDate(cost.due_date, freq);
-    const resolvedType = getCostType(cost);
-    const nextInput: FixedCostInput = {
-      description: cost.description,
-      category: cost.category,
-      cost_type: resolvedType,
-      amount: cost.amount,
-      due_date: nextDueDate,
-      recurrence: 'mensal',
-      is_recurring: true,
-      frequency: freq,
-      auto_renew: cost.auto_renew ?? true,
-      repeat_count: 1,
-    };
-
-    if (!isSupabaseConfigured || !supabase || user.isPreview) {
-      const created = createPreviewCostsBatch(user.id, nextInput);
-      setCosts((prev) => [...created, ...prev]);
-    } else {
-      const created = await insertSupabaseRows([
-        {
-          user_id: user.id,
-          description: nextInput.description,
-          category: nextInput.category,
-          cost_type: resolvedType,
-          amount: nextInput.amount,
-          due_date: nextInput.due_date,
-          recurrence: 'mensal',
-          frequency: freq,
-          auto_renew: nextInput.auto_renew,
-          is_paid: false,
-        },
-      ]);
-      setCosts((prev) => [...created, ...prev]);
+    if (!isCloudMode) {
+      const freq = cost.frequency ?? 'mensal';
+      const nextDueDate = createPreviewCostsBatch(user.id, {
+        description: cost.description,
+        category: cost.category,
+        cost_type: getCostType(cost),
+        amount: cost.amount,
+        due_date: cost.due_date,
+        recurrence: 'mensal',
+        is_recurring: true,
+        frequency: freq,
+        auto_renew: cost.auto_renew ?? true,
+        repeat_count: 1,
+      });
+      const first = nextDueDate[0];
+      if (first) {
+        setCosts((prev) => [first, ...prev]);
+        return first.due_date;
+      }
+      return cost.due_date;
     }
 
-    return nextDueDate;
+    return createNextFirestoreRecurringCycle(user.id, cost);
   };
 
   const handleTogglePaidClick = async (cost: FixedCost) => {
@@ -600,7 +383,7 @@ export function Dashboard({
     const freq = cost.frequency ?? 'mensal';
 
     try {
-      if (!isSupabaseConfigured || !supabase || user.isPreview) {
+      if (!isCloudMode) {
         const updated = updatePreviewCost(user.id, cost.id, {
           recurrence: nextRecurring ? 'mensal' : 'unica',
           is_recurring: nextRecurring,
@@ -611,15 +394,7 @@ export function Dashboard({
           setCosts((prev) => prev.map((c) => (c.id === cost.id ? updated : c)));
         }
       } else {
-        const updated = await updateSupabaseRow(cost.id, {
-          recurrence: nextRecurring ? 'mensal' : 'unica',
-          is_recurring: nextRecurring,
-          frequency: freq,
-          auto_renew: nextRecurring,
-        });
-        if (updated) {
-          setCosts((prev) => prev.map((c) => (c.id === cost.id ? updated : c)));
-        }
+        await toggleFirestoreCostRecurring(cost.id, nextRecurring, freq);
       }
 
       showToast(
@@ -659,18 +434,11 @@ export function Dashboard({
   const handleDelete = async (id: string) => {
     setBusyRowId(id);
     try {
-      if (!isSupabaseConfigured || !supabase || user.isPreview) {
+      if (!isCloudMode) {
         deletePreviewCost(user.id, id);
         setCosts((prev) => prev.filter((c) => c.id !== id));
       } else {
-        const { error } = await supabase
-          .from('fixed_costs')
-          .delete()
-          .eq('id', id)
-          .eq('user_id', user.id);
-        if (!error) {
-          setCosts((prev) => prev.filter((c) => c.id !== id));
-        }
+        await deleteFirestoreCost(id);
       }
       setConfirmDeleteId(null);
     } finally {

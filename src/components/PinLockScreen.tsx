@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback, type FormEvent } from 'react';
+import { useState, useEffect, useCallback } from 'react';
+import { signInWithPopup } from 'firebase/auth';
 import { Delete, Lock, ArrowLeft } from 'lucide-react';
-import { verifyUserPin, previewVerifyPassword } from '../lib/storage';
-import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { verifyUserPin } from '../lib/storage';
+import { auth, googleProvider } from '../lib/firebase';
 import type { AuthUser } from '../types/finance';
 import type { Theme } from '../lib/theme';
 import { ThemeToggle } from './ThemeToggle';
@@ -25,10 +26,9 @@ export function PinLockScreen({
   const [error, setError] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
 
-  const [passwordMode, setPasswordMode] = useState(false);
-  const [password, setPassword] = useState('');
-  const [passwordError, setPasswordError] = useState<string | null>(null);
-  const [passwordLoading, setPasswordLoading] = useState(false);
+  const [fallbackMode, setFallbackMode] = useState(false);
+  const [fallbackError, setFallbackError] = useState<string | null>(null);
+  const [fallbackLoading, setFallbackLoading] = useState(false);
 
   const submitPin = useCallback(
     async (digits: string) => {
@@ -51,7 +51,7 @@ export function PinLockScreen({
 
   const handleDigit = useCallback(
     (digit: string) => {
-      if (verifying || passwordMode) return;
+      if (verifying || fallbackMode) return;
       setError(null);
       setPin((prev) => {
         if (prev.length >= 4) return prev;
@@ -62,17 +62,17 @@ export function PinLockScreen({
         return next;
       });
     },
-    [verifying, passwordMode, submitPin]
+    [verifying, fallbackMode, submitPin]
   );
 
   const handleBackspace = useCallback(() => {
-    if (verifying || passwordMode) return;
+    if (verifying || fallbackMode) return;
     setError(null);
     setPin((prev) => prev.slice(0, -1));
-  }, [verifying, passwordMode]);
+  }, [verifying, fallbackMode]);
 
   useEffect(() => {
-    if (passwordMode) return;
+    if (fallbackMode) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (/^[0-9]$/.test(e.key)) {
         e.preventDefault();
@@ -84,45 +84,27 @@ export function PinLockScreen({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [passwordMode, handleDigit, handleBackspace]);
+  }, [fallbackMode, handleDigit, handleBackspace]);
 
-  const handlePasswordUnlock = async (e: FormEvent) => {
-    e.preventDefault();
-    setPasswordError(null);
-    if (password.length < 6) {
-      setPasswordError('Digite sua senha (mínimo 6 caracteres).');
-      return;
-    }
-
-    setPasswordLoading(true);
+  const handleGoogleReauth = async () => {
+    setFallbackError(null);
+    setFallbackLoading(true);
     try {
-      if (!isSupabaseConfigured || !supabase || user.isPreview) {
-        const ok = await previewVerifyPassword(user.email, password);
-        if (ok) {
-          onUnlock();
-        } else {
-          setPasswordError('Senha incorreta.');
-        }
-        return;
+      const result = await signInWithPopup(auth, googleProvider);
+      if (result.user.uid === user.id || !user.isPreview) {
+        onUnlock();
+      } else {
+        setFallbackError('A conta escolhida não corresponde à sessão bloqueada.');
       }
-
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: user.email,
-        password,
-      });
-
-      if (signInError) {
-        setPasswordError('Senha incorreta.');
-        return;
-      }
-      onUnlock();
+    } catch {
+      setFallbackError('Não foi possível confirmar com sua conta Google. Tente novamente.');
     } finally {
-      setPasswordLoading(false);
+      setFallbackLoading(false);
     }
   };
 
   return (
-    <div className="min-h-[calc(100vh-44px)] flex flex-col items-center justify-center px-4 py-12 bg-white dark:bg-[#0B1120] relative transition-colors">
+    <div className="min-h-screen flex flex-col items-center justify-center px-4 py-12 bg-white dark:bg-[#0B1120] relative transition-colors">
       <div className="absolute top-4 right-4 sm:top-6 sm:right-6">
         <ThemeToggle theme={theme} onToggle={onToggleTheme} />
       </div>
@@ -143,7 +125,7 @@ export function PinLockScreen({
           </p>
         </div>
 
-        {!passwordMode ? (
+        {!fallbackMode ? (
           <div>
             {/* 4-digit indicator */}
             <div
@@ -208,17 +190,19 @@ export function PinLockScreen({
             </div>
 
             <div className="mt-8 flex items-center justify-center gap-6 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setPasswordMode(true);
-                  setError(null);
-                  setPin('');
-                }}
-                className="font-medium text-slate-600 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-100 underline underline-offset-4 transition-colors whitespace-nowrap"
-              >
-                Entrar com senha
-              </button>
+              {!user.isPreview && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFallbackMode(true);
+                    setError(null);
+                    setPin('');
+                  }}
+                  className="font-medium text-slate-600 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-100 underline underline-offset-4 transition-colors whitespace-nowrap"
+                >
+                  Entrar com Google
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onSignOut}
@@ -229,56 +213,39 @@ export function PinLockScreen({
             </div>
           </div>
         ) : (
-          <div className="bg-[#F8FAFC] dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6">
+          <div className="bg-[#F8FAFC] dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
             <button
               type="button"
               onClick={() => {
-                setPasswordMode(false);
-                setPasswordError(null);
-                setPassword('');
+                setFallbackMode(false);
+                setFallbackError(null);
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-100 mb-4 transition-colors"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-100 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Voltar ao PIN</span>
             </button>
 
-            <form onSubmit={handlePasswordUnlock} className="space-y-4">
-              <div>
-                <label
-                  htmlFor="unlock-password"
-                  className="block text-sm font-medium text-[#0F172A] dark:text-slate-200 mb-1.5"
-                >
-                  Senha da conta
-                </label>
-                <input
-                  id="unlock-password"
-                  type="password"
-                  autoFocus
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Digite sua senha"
-                  className="w-full h-11 px-3.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-[#0F172A] dark:text-slate-100 focus:outline-none focus:border-[#15803D]"
-                  required
-                />
-              </div>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Confirme o acesso com sua conta Google ({user.email}) para desbloquear o painel.
+            </p>
 
-              {passwordError && (
-                <p role="alert" className="text-xs text-[#DC2626] dark:text-red-400">
-                  {passwordError}
-                </p>
-              )}
+            {fallbackError && (
+              <p role="alert" className="text-xs text-[#DC2626] dark:text-red-400">
+                {fallbackError}
+              </p>
+            )}
 
-              <button
-                type="submit"
-                disabled={passwordLoading}
-                className="w-full h-11 px-4 text-sm font-medium text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 transition-colors"
-              >
-                {passwordLoading ? 'Verificando...' : 'Desbloquear'}
-              </button>
-            </form>
+            <button
+              type="button"
+              disabled={fallbackLoading}
+              onClick={() => void handleGoogleReauth()}
+              className="w-full h-11 px-4 text-sm font-medium text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 transition-colors"
+            >
+              {fallbackLoading ? 'Verificando...' : 'Confirmar com Google'}
+            </button>
 
-            <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 text-center">
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 text-center">
               <button
                 type="button"
                 onClick={onSignOut}

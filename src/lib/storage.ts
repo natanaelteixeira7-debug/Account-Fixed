@@ -6,7 +6,20 @@ import type {
   RecurrenceFrequency,
 } from '../types/finance';
 import { getTodayISO, addDaysISO, getNextCycleDate } from './dateAndFormat';
-import { normalizeUsername, usernameToEmail } from './supabase';
+
+function normalizeUsername(username: string): string {
+  return username
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, '')
+    .replace(/[^a-z0-9._-]/g, '');
+}
+
+function usernameToEmail(username: string): string {
+  return `${normalizeUsername(username)}@app.local`;
+}
 
 const PIN_KEY_PREFIX = 'cf_pin_hash_';
 const SALARY_KEY_PREFIX = 'cf_salary_v1_';

@@ -1,0 +1,148 @@
+{
+  "entities": {
+    "FixedCost": {
+      "title": "FixedCost",
+      "description": "Lançamento de custo fixo ou variável pessoal.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "description": "UID do usuário proprietário no Firebase Auth.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "description": {
+          "type": "string",
+          "description": "Descrição do gasto.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Categoria do lançamento.",
+          "enum": [
+            "Moradia",
+            "Consumo",
+            "Assinaturas",
+            "Alimentação",
+            "Transporte",
+            "Saúde",
+            "Lazer",
+            "Outros"
+          ]
+        },
+        "cost_type": {
+          "type": "string",
+          "description": "Classificação entre custo fixo ou variável.",
+          "enum": ["fixo", "variavel"]
+        },
+        "amount": {
+          "type": "number",
+          "description": "Valor em reais (BRL)."
+        },
+        "due_date": {
+          "type": "string",
+          "description": "Data de vencimento ou lançamento no formato YYYY-MM-DD.",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "recurrence": {
+          "type": "string",
+          "description": "Modo legado de recorrência.",
+          "enum": ["mensal", "unica"]
+        },
+        "is_recurring": {
+          "type": "boolean",
+          "description": "Indica se o lançamento é recorrente."
+        },
+        "frequency": {
+          "type": "string",
+          "description": "Frequência da recorrência.",
+          "enum": ["semanal", "quinzenal", "mensal", "anual"]
+        },
+        "auto_renew": {
+          "type": "boolean",
+          "description": "Renovar próximo ciclo automaticamente ao quitar."
+        },
+        "is_paid": {
+          "type": "boolean",
+          "description": "Indica se o lançamento já foi pago."
+        },
+        "paid_at": {
+          "type": "string",
+          "description": "Timestamp ISO do pagamento ou null.",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na criação."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na última atualização."
+        }
+      },
+      "required": [
+        "user_id",
+        "description",
+        "category",
+        "cost_type",
+        "amount",
+        "due_date",
+        "recurrence",
+        "is_recurring",
+        "frequency",
+        "auto_renew",
+        "is_paid",
+        "paid_at",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Preferências financeiras do usuário autenticado, incluindo salário base mensal.",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "description": "UID do usuário proprietário no Firebase Auth.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "monthly_salary": {
+          "type": "number",
+          "description": "Salário base mensal informado para cálculo de comprometimento."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na criação."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na última atualização."
+        }
+      },
+      "required": ["user_id", "monthly_salary", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/fixed_costs/{costId}": {
+      "schema": {
+        "$ref": "#/entities/FixedCost"
+      },
+      "description": "Coleção de lançamentos financeiros fixos e variáveis pertencentes a um único usuário."
+    },
+    "/user_settings/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserSettings"
+      },
+      "description": "Documento privado de configurações financeiras indexado pelo UID do usuário."
+    }
+  }
+}

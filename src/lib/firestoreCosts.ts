@@ -1,0 +1,303 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import type { FixedCost, FixedCostInput, RecurrenceFrequency } from '../types/finance';
+import { getNextCycleDate } from './dateAndFormat';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import { saveUserSalary } from './storage';
+
+const COSTS_COLLECTION = 'fixed_costs';
+const SETTINGS_COLLECTION = 'user_settings';
+const FIRESTORE_CACHE_PREFIX = 'af_firestore_cache_v1_';
+
+function sanitizeDescription(raw: string): string {
+  const trimmed = raw.trim();
+  return (trimmed || 'Lançamento').slice(0, 120);
+}
+
+function sanitizeAmount(raw: number): number {
+  if (!Number.isFinite(raw) || raw < 0) return 0;
+  return Math.min(100000000, Math.round(raw * 100) / 100);
+}
+
+function sanitizeDueDate(raw: string): string {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getCachedFirestoreCosts(userId: string): FixedCost[] | null {
+  try {
+    const raw = localStorage.getItem(`${FIRESTORE_CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as FixedCost[];
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedFirestoreCosts(userId: string, costs: FixedCost[]): void {
+  try {
+    localStorage.setItem(`${FIRESTORE_CACHE_PREFIX}${userId}`, JSON.stringify(costs));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function subscribeUserCosts(
+  userId: string,
+  onData: (costs: FixedCost[]) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, COSTS_COLLECTION), where('user_id', '==', userId));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const items: FixedCost[] = snapshot.docs.map((docSnap) => {
+        const data = docSnap.data();
+        return {
+          id: docSnap.id,
+          user_id: String(data.user_id ?? userId),
+          description: String(data.description ?? ''),
+          category: (data.category as FixedCost['category']) ?? 'Outros',
+          cost_type: (data.cost_type as FixedCost['cost_type']) ?? 'fixo',
+          amount: Number(data.amount ?? 0),
+          due_date: String(data.due_date ?? ''),
+          recurrence: (data.recurrence as FixedCost['recurrence']) ?? 'unica',
+          is_recurring: Boolean(data.is_recurring),
+          frequency: (data.frequency as FixedCost['frequency']) ?? 'mensal',
+          auto_renew: Boolean(data.auto_renew),
+          is_paid: Boolean(data.is_paid),
+          paid_at: (data.paid_at as string | null | undefined) ?? null,
+        };
+      });
+      items.sort((a, b) => a.due_date.localeCompare(b.due_date));
+      setCachedFirestoreCosts(userId, items);
+      onData(items);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, COSTS_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function createFirestoreCostsBatch(
+  userId: string,
+  input: FixedCostInput
+): Promise<FixedCost[]> {
+  const count = input.is_recurring ? Math.max(1, Math.min(24, input.repeat_count ?? 1)) : 1;
+  const batch = writeBatch(db);
+  const created: FixedCost[] = [];
+  let cursorDate = sanitizeDueDate(input.due_date);
+
+  const description = sanitizeDescription(input.description);
+  const amount = sanitizeAmount(input.amount);
+  const recurrence = input.is_recurring ? 'mensal' : 'unica';
+  const autoRenew = input.is_recurring ? Boolean(input.auto_renew) : false;
+
+  for (let i = 0; i < count; i++) {
+    const docRef = doc(collection(db, COSTS_COLLECTION));
+    const paidFirst = i === 0 && Boolean(input.is_paid);
+    const paidAt = paidFirst ? new Date().toISOString() : null;
+
+    const payload = {
+      user_id: userId,
+      description,
+      category: input.category,
+      cost_type: input.cost_type,
+      amount,
+      due_date: cursorDate,
+      recurrence,
+      is_recurring: Boolean(input.is_recurring),
+      frequency: input.frequency,
+      auto_renew: autoRenew,
+      is_paid: paidFirst,
+      paid_at: paidAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    batch.set(docRef, payload);
+
+    created.push({
+      id: docRef.id,
+      user_id: userId,
+      description,
+      category: input.category,
+      cost_type: input.cost_type,
+      amount,
+      due_date: cursorDate,
+      recurrence,
+      is_recurring: Boolean(input.is_recurring),
+      frequency: input.frequency,
+      auto_renew: autoRenew,
+      is_paid: paidFirst,
+      paid_at: paidAt,
+    });
+
+    cursorDate = getNextCycleDate(cursorDate, input.frequency);
+  }
+
+  try {
+    await batch.commit();
+    return created;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, COSTS_COLLECTION);
+  }
+}
+
+export async function createNextFirestoreRecurringCycle(
+  userId: string,
+  cost: FixedCost
+): Promise<string> {
+  const freq = cost.frequency ?? 'mensal';
+  const nextDueDate = sanitizeDueDate(getNextCycleDate(cost.due_date, freq));
+  const docRef = doc(collection(db, COSTS_COLLECTION));
+
+  try {
+    await setDoc(docRef, {
+      user_id: userId,
+      description: sanitizeDescription(cost.description),
+      category: cost.category,
+      cost_type: cost.cost_type ?? 'fixo',
+      amount: sanitizeAmount(cost.amount),
+      due_date: nextDueDate,
+      recurrence: 'mensal',
+      is_recurring: true,
+      frequency: freq,
+      auto_renew: cost.auto_renew ?? true,
+      is_paid: false,
+      paid_at: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return nextDueDate;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `${COSTS_COLLECTION}/${docRef.id}`);
+  }
+}
+
+export async function updateFirestoreCostDetails(
+  costId: string,
+  input: FixedCostInput
+): Promise<void> {
+  const path = `${COSTS_COLLECTION}/${costId}`;
+  try {
+    await updateDoc(doc(db, COSTS_COLLECTION, costId), {
+      description: sanitizeDescription(input.description),
+      category: input.category,
+      cost_type: input.cost_type,
+      amount: sanitizeAmount(input.amount),
+      due_date: sanitizeDueDate(input.due_date),
+      recurrence: input.is_recurring ? 'mensal' : 'unica',
+      is_recurring: Boolean(input.is_recurring),
+      frequency: input.frequency,
+      auto_renew: input.is_recurring ? Boolean(input.auto_renew) : false,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleFirestoreCostPaid(
+  costId: string,
+  nextPaid: boolean
+): Promise<void> {
+  const path = `${COSTS_COLLECTION}/${costId}`;
+  try {
+    await updateDoc(doc(db, COSTS_COLLECTION, costId), {
+      is_paid: nextPaid,
+      paid_at: nextPaid ? new Date().toISOString() : null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function toggleFirestoreCostRecurring(
+  costId: string,
+  nextRecurring: boolean,
+  frequency: RecurrenceFrequency
+): Promise<void> {
+  const path = `${COSTS_COLLECTION}/${costId}`;
+  try {
+    await updateDoc(doc(db, COSTS_COLLECTION, costId), {
+      is_recurring: nextRecurring,
+      recurrence: nextRecurring ? 'mensal' : 'unica',
+      frequency,
+      auto_renew: nextRecurring,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteFirestoreCost(costId: string): Promise<void> {
+  const path = `${COSTS_COLLECTION}/${costId}`;
+  try {
+    await deleteDoc(doc(db, COSTS_COLLECTION, costId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function fetchFirestoreSalary(userId: string): Promise<number | null> {
+  const path = `${SETTINGS_COLLECTION}/${userId}`;
+  try {
+    const snap = await getDoc(doc(db, SETTINGS_COLLECTION, userId));
+    if (!snap.exists()) return null;
+    const val = Number(snap.data().monthly_salary ?? 0);
+    if (Number.isFinite(val) && val >= 0) {
+      saveUserSalary(userId, val);
+      return val;
+    }
+    return null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveFirestoreSalary(userId: string, salary: number): Promise<void> {
+  const safeSalary = sanitizeAmount(salary);
+  saveUserSalary(userId, safeSalary);
+  const path = `${SETTINGS_COLLECTION}/${userId}`;
+  const docRef = doc(db, SETTINGS_COLLECTION, userId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        monthly_salary: safeSalary,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        user_id: userId,
+        monthly_salary: safeSalary,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}

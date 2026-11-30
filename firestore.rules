@@ -1,0 +1,157 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidPaidAt(val) {
+      return val == null || (val is string && val.size() <= 40);
+    }
+
+    function isValidFixedCost(data) {
+      return data.keys().hasAll([
+          'user_id',
+          'description',
+          'category',
+          'cost_type',
+          'amount',
+          'due_date',
+          'recurrence',
+          'is_recurring',
+          'frequency',
+          'auto_renew',
+          'is_paid',
+          'paid_at',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'user_id',
+          'description',
+          'category',
+          'cost_type',
+          'amount',
+          'due_date',
+          'recurrence',
+          'is_recurring',
+          'frequency',
+          'auto_renew',
+          'is_paid',
+          'paid_at',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.user_id is string
+        && data.user_id.size() >= 1
+        && data.user_id.size() <= 128
+        && data.user_id == request.auth.uid
+        && data.description is string
+        && data.description.size() >= 1
+        && data.description.size() <= 120
+        && data.category is string
+        && data.category.size() <= 30
+        && data.category in ['Moradia', 'Consumo', 'Assinaturas', 'Alimentação', 'Transporte', 'Saúde', 'Lazer', 'Outros']
+        && data.cost_type is string
+        && data.cost_type.size() <= 20
+        && data.cost_type in ['fixo', 'variavel']
+        && data.amount is number
+        && data.amount >= 0
+        && data.amount <= 100000000
+        && data.due_date is string
+        && data.due_date.size() == 10
+        && data.due_date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.recurrence is string
+        && data.recurrence.size() <= 20
+        && data.recurrence in ['mensal', 'unica']
+        && data.is_recurring is bool
+        && data.frequency is string
+        && data.frequency.size() <= 20
+        && data.frequency in ['semanal', 'quinzenal', 'mensal', 'anual']
+        && data.auto_renew is bool
+        && data.is_paid is bool
+        && isValidPaidAt(data.paid_at)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data) {
+      return data.keys().hasAll(['user_id', 'monthly_salary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'monthly_salary', 'createdAt', 'updatedAt'])
+        && data.user_id is string
+        && data.user_id.size() >= 1
+        && data.user_id.size() <= 128
+        && data.user_id == request.auth.uid
+        && data.monthly_salary is number
+        && data.monthly_salary >= 0
+        && data.monthly_salary <= 100000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /fixed_costs/{costId} {
+      allow get: if isVerified() && isValidId(costId) && existing().user_id == request.auth.uid;
+      allow list: if isVerified() && existing().user_id == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(costId)
+        && isValidFixedCost(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(costId)
+        && isValidFixedCost(incoming())
+        && existing().user_id == request.auth.uid
+        && incoming().user_id == existing().user_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['is_paid', 'paid_at', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['is_recurring', 'recurrence', 'frequency', 'auto_renew', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['description', 'category', 'cost_type', 'amount', 'due_date', 'recurrence', 'is_recurring', 'frequency', 'auto_renew', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(costId) && existing().user_id == request.auth.uid;
+    }
+
+    match /user_settings/{userId} {
+      allow get: if isVerified() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserSettings(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && userId == request.auth.uid
+        && isValidUserSettings(incoming())
+        && incoming().user_id == existing().user_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['monthly_salary', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && userId == request.auth.uid;
+    }
+  }
+}
