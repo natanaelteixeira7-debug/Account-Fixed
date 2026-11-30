@@ -1,0 +1,14 @@
+[build]
+  # Install is part of the command so the build also works when the
+  # dependency-install step is skipped (e.g. CLI deploys). With a warm
+  # cache in regular builds this is a quick no-op.
+  command = "bun install --frozen-lockfile && bun run build"
+  publish = "dist"
+
+[build.environment]
+  # Vite 8 needs Node 20.19+ / 22.12+
+  NODE_VERSION = "24"
+  # bun.lock uses lockfile format v2, which older Bun releases can't read.
+  # MISE_BUN_VERSION makes the build image's Bun shim use the same version.
+  BUN_VERSION = "1.4.5"
+  MISE_BUN_VERSION = "1.4.5"
