@@ -1,0 +1,8 @@
+{
+  "name": "Contas Fixas",
+  "description": "Aplicativo minimalista de gestão de custos fixos pessoais.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
