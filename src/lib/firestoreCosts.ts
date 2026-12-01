@@ -395,13 +395,6 @@ export async function saveFirestoreThirteenthSalary(
   try {
     const existingSnap = await getDoc(docRef);
     const currentData = existingSnap.exists() ? existingSnap.data() : null;
-    saveUserMonthlyIncome(userId, safeMonthKey, {
-      month_key: safeMonthKey,
-      include_thirteenth: safeInclude,
-      thirteenth_amount: safeAmount,
-      extra_amount: Number(currentData?.extra_amount ?? 0),
-      extra_note: String(currentData?.extra_note ?? ''),
-    });
 
     if (existingSnap.exists()) {
       await updateDoc(docRef, {
@@ -421,6 +414,14 @@ export async function saveFirestoreThirteenthSalary(
         updatedAt: serverTimestamp(),
       });
     }
+
+    saveUserMonthlyIncome(userId, safeMonthKey, {
+      month_key: safeMonthKey,
+      include_thirteenth: safeInclude,
+      thirteenth_amount: safeAmount,
+      extra_amount: Number(currentData?.extra_amount ?? 0),
+      extra_note: String(currentData?.extra_note ?? ''),
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -443,13 +444,6 @@ export async function saveFirestoreExtraIncome(
   try {
     const existingSnap = await getDoc(docRef);
     const currentData = existingSnap.exists() ? existingSnap.data() : null;
-    saveUserMonthlyIncome(userId, safeMonthKey, {
-      month_key: safeMonthKey,
-      include_thirteenth: Boolean(currentData?.include_thirteenth ?? false),
-      thirteenth_amount: Number(currentData?.thirteenth_amount ?? 0),
-      extra_amount: safeAmount,
-      extra_note: safeNote,
-    });
 
     if (existingSnap.exists()) {
       await updateDoc(docRef, {
@@ -469,6 +463,14 @@ export async function saveFirestoreExtraIncome(
         updatedAt: serverTimestamp(),
       });
     }
+
+    saveUserMonthlyIncome(userId, safeMonthKey, {
+      month_key: safeMonthKey,
+      include_thirteenth: Boolean(currentData?.include_thirteenth ?? false),
+      thirteenth_amount: Number(currentData?.thirteenth_amount ?? 0),
+      extra_amount: safeAmount,
+      extra_note: safeNote,
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

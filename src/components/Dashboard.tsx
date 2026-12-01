@@ -282,11 +282,13 @@ export function Dashboard({
     };
 
     setSavingThirteenth(true);
+    const previousMap = monthlyIncomes;
     try {
-      const updatedMap = saveUserMonthlyIncome(user.id, selectedPeriodPrefix, nextRecord);
-      setMonthlyIncomes(updatedMap);
-
-      if (isCloudMode) {
+      if (!isCloudMode) {
+        const updatedMap = saveUserMonthlyIncome(user.id, selectedPeriodPrefix, nextRecord);
+        setMonthlyIncomes(updatedMap);
+      } else {
+        setMonthlyIncomes((prev) => ({ ...prev, [selectedPeriodPrefix]: nextRecord }));
         await saveFirestoreThirteenthSalary(
           user.id,
           selectedPeriodPrefix,
@@ -302,6 +304,7 @@ export function Dashboard({
           : '13º salário removido deste mês.'
       );
     } catch {
+      setMonthlyIncomes(previousMap);
       showToast('Não foi possível atualizar o 13º salário agora.');
     } finally {
       setSavingThirteenth(false);
@@ -374,11 +377,13 @@ export function Dashboard({
     };
 
     setSavingExtra(true);
+    const previousMap = monthlyIncomes;
     try {
-      const updatedMap = saveUserMonthlyIncome(user.id, selectedPeriodPrefix, nextRecord);
-      setMonthlyIncomes(updatedMap);
-
-      if (isCloudMode) {
+      if (!isCloudMode) {
+        const updatedMap = saveUserMonthlyIncome(user.id, selectedPeriodPrefix, nextRecord);
+        setMonthlyIncomes(updatedMap);
+      } else {
+        setMonthlyIncomes((prev) => ({ ...prev, [selectedPeriodPrefix]: nextRecord }));
         await saveFirestoreExtraIncome(
           user.id,
           selectedPeriodPrefix,
@@ -394,6 +399,7 @@ export function Dashboard({
           : 'Renda extra removida deste mês.'
       );
     } catch {
+      setMonthlyIncomes(previousMap);
       showToast('Não foi possível salvar a renda extra agora.');
     } finally {
       setSavingExtra(false);

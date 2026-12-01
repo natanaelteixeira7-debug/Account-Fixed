@@ -31,6 +31,12 @@ service cloud.firestore {
       return val == null || (val is string && val.size() <= 40);
     }
 
+    function isOwnMonthlyIncomeId(incomeId) {
+      return incomeId.size() == request.auth.uid.size() + 8
+        && incomeId[0:request.auth.uid.size() + 1] == request.auth.uid + '_'
+        && incomeId[request.auth.uid.size() + 1:incomeId.size()].matches('^[0-9]{4}-(0[1-9]|1[0-2])$');
+    }
+
     function isValidFixedCost(data) {
       return data.keys().hasAll([
           'user_id',
@@ -200,7 +206,12 @@ service cloud.firestore {
     }
 
     match /monthly_incomes/{incomeId} {
-      allow get: if isVerified() && isValidId(incomeId) && existing().user_id == request.auth.uid;
+      allow get: if isVerified()
+        && isValidId(incomeId)
+        && (
+          (resource == null && isOwnMonthlyIncomeId(incomeId))
+          || (resource != null && existing().user_id == request.auth.uid)
+        );
       allow list: if isVerified() && existing().user_id == request.auth.uid;
       allow create: if isVerified()
         && isValidId(incomeId)
