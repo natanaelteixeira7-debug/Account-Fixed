@@ -104,7 +104,7 @@
     },
     "UserSettings": {
       "title": "UserSettings",
-      "description": "Preferências financeiras do usuário autenticado, incluindo salário base mensal.",
+      "description": "Preferências financeiras do usuário autenticado, incluindo salário base mensal e vale refeição/alimentação.",
       "type": "object",
       "properties": {
         "user_id": {
@@ -116,6 +116,10 @@
         "monthly_salary": {
           "type": "number",
           "description": "Salário base mensal informado para cálculo de comprometimento."
+        },
+        "meal_allowance": {
+          "type": "number",
+          "description": "Saldo mensal de vale refeição/alimentação (VR/VA) usado automaticamente para abater gastos da categoria Alimentação."
         },
         "createdAt": {
           "type": "string",

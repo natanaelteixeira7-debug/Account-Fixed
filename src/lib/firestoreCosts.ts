@@ -20,7 +20,13 @@ import type {
 } from '../types/finance';
 import { getNextCycleDate } from './dateAndFormat';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { saveUserMonthlyIncome, saveUserSalary } from './storage';
+import {
+  getUserMealAllowance,
+  getUserSalary,
+  saveUserMealAllowance,
+  saveUserMonthlyIncome,
+  saveUserSalary,
+} from './storage';
 
 const COSTS_COLLECTION = 'fixed_costs';
 const SETTINGS_COLLECTION = 'user_settings';
@@ -106,21 +112,37 @@ export function subscribeUserCosts(
 
 export async function createFirestoreCostsBatch(
   userId: string,
-  input: FixedCostInput
+  input: FixedCostInput,
+  dueDatesOverride?: string[]
 ): Promise<FixedCost[]> {
-  const count = input.is_recurring ? Math.max(1, Math.min(24, input.repeat_count ?? 1)) : 1;
+  const datesToCreate: string[] = [];
+
+  if (dueDatesOverride) {
+    for (const rawDate of dueDatesOverride) {
+      datesToCreate.push(sanitizeDueDate(rawDate));
+    }
+  } else {
+    const count = input.is_recurring ? Math.max(1, Math.min(24, input.repeat_count ?? 1)) : 1;
+    let cursorDate = sanitizeDueDate(input.due_date);
+    for (let i = 0; i < count; i++) {
+      datesToCreate.push(cursorDate);
+      cursorDate = getNextCycleDate(cursorDate, input.frequency);
+    }
+  }
+
+  if (datesToCreate.length === 0) return [];
+
   const batch = writeBatch(db);
   const created: FixedCost[] = [];
-  let cursorDate = sanitizeDueDate(input.due_date);
-
+  const sanitizedInputDate = sanitizeDueDate(input.due_date);
   const description = sanitizeDescription(input.description);
   const amount = sanitizeAmount(input.amount);
   const recurrence = input.is_recurring ? 'mensal' : 'unica';
   const autoRenew = input.is_recurring ? Boolean(input.auto_renew) : false;
 
-  for (let i = 0; i < count; i++) {
+  datesToCreate.forEach((dateISO, i) => {
     const docRef = doc(collection(db, COSTS_COLLECTION));
-    const paidFirst = i === 0 && Boolean(input.is_paid);
+    const paidFirst = i === 0 && dateISO === sanitizedInputDate && Boolean(input.is_paid);
     const paidAt = paidFirst ? new Date().toISOString() : null;
 
     const payload = {
@@ -129,7 +151,7 @@ export async function createFirestoreCostsBatch(
       category: input.category,
       cost_type: input.cost_type,
       amount,
-      due_date: cursorDate,
+      due_date: dateISO,
       recurrence,
       is_recurring: Boolean(input.is_recurring),
       frequency: input.frequency,
@@ -149,7 +171,7 @@ export async function createFirestoreCostsBatch(
       category: input.category,
       cost_type: input.cost_type,
       amount,
-      due_date: cursorDate,
+      due_date: dateISO,
       recurrence,
       is_recurring: Boolean(input.is_recurring),
       frequency: input.frequency,
@@ -157,9 +179,7 @@ export async function createFirestoreCostsBatch(
       is_paid: paidFirst,
       paid_at: paidAt,
     });
-
-    cursorDate = getNextCycleDate(cursorDate, input.frequency);
-  }
+  });
 
   try {
     await batch.commit();
@@ -268,16 +288,30 @@ export async function deleteFirestoreCost(costId: string): Promise<void> {
 }
 
 export async function fetchFirestoreSalary(userId: string): Promise<number | null> {
+  const settings = await fetchFirestoreUserSettings(userId);
+  return settings ? settings.salary : null;
+}
+
+export async function fetchFirestoreUserSettings(
+  userId: string
+): Promise<{ salary: number; mealAllowance: number } | null> {
   const path = `${SETTINGS_COLLECTION}/${userId}`;
   try {
     const snap = await getDoc(doc(db, SETTINGS_COLLECTION, userId));
     if (!snap.exists()) return null;
-    const val = Number(snap.data().monthly_salary ?? 0);
-    if (Number.isFinite(val) && val >= 0) {
-      saveUserSalary(userId, val);
-      return val;
+    const data = snap.data();
+    const salaryVal = Number(data.monthly_salary ?? 0);
+    const mealVal = Number(data.meal_allowance ?? 0);
+    const safeSalary = Number.isFinite(salaryVal) && salaryVal >= 0 ? salaryVal : 0;
+    const safeMeal = Number.isFinite(mealVal) && mealVal >= 0 ? mealVal : 0;
+    saveUserSalary(userId, safeSalary);
+    if ('meal_allowance' in data) {
+      saveUserMealAllowance(userId, safeMeal);
     }
-    return null;
+    return {
+      salary: safeSalary,
+      mealAllowance: 'meal_allowance' in data ? safeMeal : getUserMealAllowance(userId),
+    };
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -300,10 +334,41 @@ export async function saveFirestoreSalary(userId: string, salary: number): Promi
       await setDoc(docRef, {
         user_id: userId,
         monthly_salary: safeSalary,
+        meal_allowance: sanitizeAmount(getUserMealAllowance(userId)),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
     }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveFirestoreMealAllowance(
+  userId: string,
+  mealAllowance: number
+): Promise<void> {
+  const safeMeal = sanitizeAmount(mealAllowance);
+  const path = `${SETTINGS_COLLECTION}/${userId}`;
+  const docRef = doc(db, SETTINGS_COLLECTION, userId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        meal_allowance: safeMeal,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        user_id: userId,
+        monthly_salary: sanitizeAmount(getUserSalary(userId)),
+        meal_allowance: safeMeal,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    saveUserMealAllowance(userId, safeMeal);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

@@ -24,6 +24,7 @@ function usernameToEmail(username: string): string {
 
 const PIN_KEY_PREFIX = 'cf_pin_hash_';
 const SALARY_KEY_PREFIX = 'cf_salary_v1_';
+const MEAL_ALLOWANCE_KEY_PREFIX = 'af_meal_allowance_v1_';
 const MONTHLY_INCOME_KEY_PREFIX = 'af_monthly_income_v1_';
 const PREVIEW_USERS_KEY = 'cf_preview_users_v1';
 const PREVIEW_SESSION_KEY = 'cf_preview_session_v1';
@@ -128,6 +129,26 @@ export function saveUserSalary(userId: string, salary: number): void {
   try {
     const safe = Number.isFinite(salary) && salary > 0 ? salary : 0;
     localStorage.setItem(`${SALARY_KEY_PREFIX}${userId}`, String(safe));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getUserMealAllowance(userId: string): number {
+  try {
+    const raw = localStorage.getItem(`${MEAL_ALLOWANCE_KEY_PREFIX}${userId}`);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveUserMealAllowance(userId: string, mealAllowance: number): void {
+  try {
+    const safe = Number.isFinite(mealAllowance) && mealAllowance > 0 ? mealAllowance : 0;
+    localStorage.setItem(`${MEAL_ALLOWANCE_KEY_PREFIX}${userId}`, String(safe));
   } catch {
     // Ignore storage errors
   }
@@ -396,23 +417,35 @@ export function getPreviewCosts(userId: string): FixedCost[] {
 
 export function createPreviewCostsBatch(
   userId: string,
-  input: FixedCostInput
+  input: FixedCostInput,
+  dueDatesOverride?: string[]
 ): FixedCost[] {
   const all = readAllPreviewCosts();
-  const count = input.is_recurring ? Math.max(1, input.repeat_count ?? 1) : 1;
-  const createdItems: FixedCost[] = [];
-  let cursorDate = input.due_date;
+  const datesToCreate: string[] = [];
 
-  for (let i = 0; i < count; i++) {
-    const paidFirst = i === 0 && Boolean(input.is_paid);
-    const item: FixedCost = {
+  if (dueDatesOverride) {
+    datesToCreate.push(...dueDatesOverride);
+  } else {
+    const count = input.is_recurring ? Math.max(1, input.repeat_count ?? 1) : 1;
+    let cursorDate = input.due_date;
+    for (let i = 0; i < count; i++) {
+      datesToCreate.push(cursorDate);
+      cursorDate = getNextCycleDate(cursorDate, input.frequency);
+    }
+  }
+
+  if (datesToCreate.length === 0) return [];
+
+  const createdItems: FixedCost[] = datesToCreate.map((dateISO, i) => {
+    const paidFirst = i === 0 && dateISO === input.due_date && Boolean(input.is_paid);
+    return {
       id: `cost-${crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${i}`}`,
       user_id: userId,
       description: input.description,
       category: input.category,
       cost_type: input.cost_type,
       amount: input.amount,
-      due_date: cursorDate,
+      due_date: dateISO,
       recurrence: input.is_recurring ? 'mensal' : 'unica',
       is_recurring: input.is_recurring,
       frequency: input.frequency,
@@ -421,9 +454,7 @@ export function createPreviewCostsBatch(
       paid_at: paidFirst ? new Date().toISOString() : null,
       created_at: new Date().toISOString(),
     };
-    createdItems.push(item);
-    cursorDate = getNextCycleDate(cursorDate, input.frequency);
-  }
+  });
 
   localStorage.setItem(PREVIEW_COSTS_KEY, JSON.stringify([...createdItems, ...all]));
   return createdItems;

@@ -5,7 +5,7 @@
 2. **Verified Authentication**: Every read, list, create, update, and delete requires `request.auth != null && request.auth.token.email_verified == true`.
 3. **Strict Schema & No Ghost Fields**: Every write must contain exact required keys (`hasAll` + `hasOnly`) matching `firebase-blueprint.json` and pass type, enum, regex, and boundary validations.
 4. **Immutable Ownership & Timestamps**: `user_id`, `month_key` (on `monthly_incomes`), and `createdAt` cannot change after creation; `createdAt` (on create) and `updatedAt` (on create/update) must equal `request.time`.
-5. **Action-Scoped Updates**: Updates on `fixed_costs` are restricted to three explicit actions (`togglePaid`, `toggleRecurring`, `editDetails`); updates on `user_settings` only allow changing `monthly_salary` and `updatedAt`; updates on `monthly_incomes` only allow toggling/updating 13th salary (`include_thirteenth`, `thirteenth_amount`, `updatedAt`) or extra income (`extra_amount`, `extra_note`, `updatedAt`).
+5. **Action-Scoped Updates**: Updates on `fixed_costs` are restricted to three explicit actions (`togglePaid`, `toggleRecurring`, `editDetails`); updates on `user_settings` only allow updating `monthly_salary` or `meal_allowance` (each paired with `updatedAt`); updates on `monthly_incomes` only allow toggling/updating 13th salary (`include_thirteenth`, `thirteenth_amount`, `updatedAt`) or extra income (`extra_amount`, `extra_note`, `updatedAt`).
 6. **Month & 13th Salary Integrity**: `month_key` must match `YYYY-MM`, and `include_thirteenth == true` is permitted only in November (`-11`) or December (`-12`).
 7. **ID Poisoning Guard**: All document IDs (`costId`, `userId`, `incomeId`) must match `^[a-zA-Z0-9_-]+$` and be at most 128 characters.
 

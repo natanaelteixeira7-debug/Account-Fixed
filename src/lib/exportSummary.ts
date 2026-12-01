@@ -12,6 +12,7 @@ export interface ExportSummaryOptions {
   costs: FixedCost[];
   todayISO: string;
   baseSalary: number;
+  mealAllowance: number;
   thirteenthAmount: number;
   extraAmount: number;
   extraNote: string;
@@ -42,6 +43,7 @@ export function buildMinimalistTextSummary(options: ExportSummaryOptions): strin
     costs,
     todayISO,
     baseSalary,
+    mealAllowance,
     thirteenthAmount,
     extraAmount,
     extraNote,
@@ -59,8 +61,15 @@ export function buildMinimalistTextSummary(options: ExportSummaryOptions): strin
   const variableTotal = costs
     .filter((c) => getCostType(c) === 'variavel')
     .reduce((acc, c) => acc + c.amount, 0);
+  const foodTotal = costs
+    .filter((c) => c.category === 'Alimentação')
+    .reduce((acc, c) => acc + c.amount, 0);
 
-  const totalIncome = baseSalary + thirteenthAmount + extraAmount;
+  const normalIncome = baseSalary + thirteenthAmount + extraAmount;
+  const totalIncome = normalIncome + mealAllowance;
+  const mealRemaining = mealAllowance > 0 ? Math.max(0, mealAllowance - foodTotal) : 0;
+  const foodOverflow = mealAllowance > 0 ? Math.max(0, foodTotal - mealAllowance) : foodTotal;
+  const normalFreeBalance = normalIncome - ((totalAll - foodTotal) + foodOverflow);
 
   const lines: string[] = [];
   const filterSuffix =
@@ -73,6 +82,7 @@ export function buildMinimalistTextSummary(options: ExportSummaryOptions): strin
     lines.push(`Renda considerada: ${formatCurrencyBRL(totalIncome)}`);
     const parts: string[] = [];
     if (baseSalary > 0) parts.push(`Salário ${formatCurrencyBRL(baseSalary)}`);
+    if (mealAllowance > 0) parts.push(`VR/VA ${formatCurrencyBRL(mealAllowance)}`);
     if (thirteenthAmount > 0) parts.push(`13º ${formatCurrencyBRL(thirteenthAmount)}`);
     if (extraAmount > 0) {
       parts.push(
@@ -91,6 +101,17 @@ export function buildMinimalistTextSummary(options: ExportSummaryOptions): strin
         freeBalance < 0 ? 'Déficit' : 'Saldo livre'
       }: ${formatCurrencyBRL(freeBalance)}`
     );
+    if (mealAllowance > 0) {
+      const mealStatus =
+        mealRemaining > 0
+          ? `Saldo VR/VA: ${formatCurrencyBRL(mealRemaining)}`
+          : `Excedente na renda: ${formatCurrencyBRL(foodOverflow)}`;
+      lines.push(
+        `  VR/VA (Alimentação ${formatCurrencyBRL(foodTotal)}): ${mealStatus}${
+          normalIncome > 0 ? ` · Renda normal livre: ${formatCurrencyBRL(normalFreeBalance)}` : ''
+        }`
+      );
+    }
     lines.push('');
   }
 
@@ -132,6 +153,7 @@ export function buildMinimalistCsv(options: ExportSummaryOptions): string {
     costs,
     todayISO,
     baseSalary,
+    mealAllowance,
     thirteenthAmount,
     extraAmount,
     extraNote,
@@ -143,11 +165,14 @@ export function buildMinimalistCsv(options: ExportSummaryOptions): string {
   const rows: string[] = [];
 
   rows.push(`"Account Fixed";${escapeCsvCell(periodLabel)}`);
-  if (includeIncome && baseSalary + thirteenthAmount + extraAmount > 0) {
-    const totalIncome = baseSalary + thirteenthAmount + extraAmount;
+  if (includeIncome && baseSalary + mealAllowance + thirteenthAmount + extraAmount > 0) {
+    const totalIncome = baseSalary + mealAllowance + thirteenthAmount + extraAmount;
     rows.push(`"Renda Total";"${totalIncome.toFixed(2).replace('.', ',')}"`);
     if (baseSalary > 0) {
       rows.push(`"Salário Base";"${baseSalary.toFixed(2).replace('.', ',')}"`);
+    }
+    if (mealAllowance > 0) {
+      rows.push(`"Vale Refeição/Alimentação";"${mealAllowance.toFixed(2).replace('.', ',')}"`);
     }
     if (thirteenthAmount > 0) {
       rows.push(`"13º Salário";"${thirteenthAmount.toFixed(2).replace('.', ',')}"`);

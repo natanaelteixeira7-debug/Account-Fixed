@@ -45,6 +45,8 @@ import {
   isPinEnabled,
   getUserSalary,
   saveUserSalary,
+  getUserMealAllowance,
+  saveUserMealAllowance,
   getUserMonthlyIncomes,
   saveUserMonthlyIncome,
 } from '../lib/storage';
@@ -52,10 +54,11 @@ import {
   createFirestoreCostsBatch,
   createNextFirestoreRecurringCycle,
   deleteFirestoreCost,
-  fetchFirestoreSalary,
+  fetchFirestoreUserSettings,
   getCachedFirestoreCosts,
   getCachedMonthlyIncomes,
   saveFirestoreExtraIncome,
+  saveFirestoreMealAllowance,
   saveFirestoreSalary,
   saveFirestoreThirteenthSalary,
   subscribeMonthlyIncomes,
@@ -72,6 +75,7 @@ import {
   getCostType,
   getDueStatusInfo,
   getFrequencyLabel,
+  getNextCycleDate,
   getTodayISO,
   isCostRecurring,
   numberToInputDisplay,
@@ -79,6 +83,7 @@ import {
   parseISODateParts,
   sortFixedCostsByUrgency,
 } from '../lib/dateAndFormat';
+import { findDuplicateCost, type SkippedDuplicateItem } from '../lib/duplicateCheck';
 import { FixedCostModal } from './FixedCostModal';
 import { PinSetupModal } from './PinSetupModal';
 import { RecurrenceConfirmModal } from './RecurrenceConfirmModal';
@@ -86,6 +91,7 @@ import { CategoryMonthlyChart } from './CategoryMonthlyChart';
 import { ThemeToggle } from './ThemeToggle';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ExportModal } from './ExportModal';
+import { DuplicateNoticeModal, type DuplicateNoticeState } from './DuplicateNoticeModal';
 
 interface DashboardProps {
   user: AuthUser;
@@ -170,6 +176,13 @@ export function Dashboard({
   const [salaryInputDisplay, setSalaryInputDisplay] = useState('');
   const [savingSalary, setSavingSalary] = useState(false);
 
+  const [mealAllowance, setMealAllowance] = useState<number>(() =>
+    getUserMealAllowance(user.id)
+  );
+  const [editingMealAllowance, setEditingMealAllowance] = useState(false);
+  const [mealAllowanceInputDisplay, setMealAllowanceInputDisplay] = useState('');
+  const [savingMealAllowance, setSavingMealAllowance] = useState(false);
+
   const [monthlyIncomes, setMonthlyIncomes] = useState<Record<string, MonthlyIncome>>(() =>
     getUserMonthlyIncomes(user.id)
   );
@@ -183,6 +196,7 @@ export function Dashboard({
   const [savingThirteenth, setSavingThirteenth] = useState(false);
 
   const [showExportModal, setShowExportModal] = useState(false);
+  const [duplicateNotice, setDuplicateNotice] = useState<DuplicateNoticeState | null>(null);
 
   const isCloudMode = !user.isPreview;
 
@@ -220,7 +234,8 @@ export function Dashboard({
     : 0;
   const extraAmount = !showAllMonths ? Number(currentMonthIncome?.extra_amount ?? 0) : 0;
   const extraNote = !showAllMonths ? String(currentMonthIncome?.extra_note ?? '') : '';
-  const totalMonthlyIncome = salary + thirteenthAmount + extraAmount;
+  const totalNormalIncome = salary + thirteenthAmount + extraAmount;
+  const totalMonthlyIncome = totalNormalIncome + mealAllowance;
 
   const formatMoneyInput = (raw: string): string => {
     const digits = raw.replace(/\D/g, '');
@@ -229,6 +244,7 @@ export function Dashboard({
   };
 
   const handleOpenSalaryEditor = () => {
+    setEditingMealAllowance(false);
     setEditingExtra(false);
     setEditingThirteenth(false);
     setSalaryInputDisplay(salary > 0 ? numberToInputDisplay(salary) : '');
@@ -260,6 +276,44 @@ export function Dashboard({
       showToast('Não foi possível salvar o salário na nuvem agora.');
     } finally {
       setSavingSalary(false);
+    }
+  };
+
+  const handleOpenMealAllowanceEditor = () => {
+    setEditingSalary(false);
+    setEditingExtra(false);
+    setEditingThirteenth(false);
+    setMealAllowanceInputDisplay(mealAllowance > 0 ? numberToInputDisplay(mealAllowance) : '');
+    setEditingMealAllowance(true);
+  };
+
+  const handleSaveMealAllowance = async (overrideAmount?: number) => {
+    const nextMeal =
+      overrideAmount !== undefined
+        ? overrideAmount
+        : parseCurrencyInputToNumber(mealAllowanceInputDisplay);
+    const previousMeal = mealAllowance;
+    setSavingMealAllowance(true);
+    try {
+      setMealAllowance(nextMeal);
+      saveUserMealAllowance(user.id, nextMeal);
+
+      if (isCloudMode) {
+        await saveFirestoreMealAllowance(user.id, nextMeal);
+      }
+
+      setEditingMealAllowance(false);
+      showToast(
+        nextMeal > 0
+          ? `VR/VA atualizado para ${formatCurrencyBRL(nextMeal)}.`
+          : 'VR/VA removido.'
+      );
+    } catch {
+      setMealAllowance(previousMeal);
+      saveUserMealAllowance(user.id, previousMeal);
+      showToast('Não foi possível salvar o VR/VA na nuvem agora.');
+    } finally {
+      setSavingMealAllowance(false);
     }
   };
 
@@ -321,6 +375,7 @@ export function Dashboard({
       await persistThirteenth(true, Math.round((salary / 2) * 100) / 100);
     } else {
       setEditingSalary(false);
+      setEditingMealAllowance(false);
       setEditingExtra(false);
       setThirteenthAmountDisplay('');
       setEditingThirteenth(true);
@@ -329,6 +384,7 @@ export function Dashboard({
 
   const handleOpenThirteenthEditor = () => {
     setEditingSalary(false);
+    setEditingMealAllowance(false);
     setEditingExtra(false);
     setThirteenthAmountDisplay(
       thirteenthAmount > 0 ? numberToInputDisplay(thirteenthAmount) : ''
@@ -347,6 +403,7 @@ export function Dashboard({
 
   const handleOpenExtraEditor = () => {
     setEditingSalary(false);
+    setEditingMealAllowance(false);
     setEditingThirteenth(false);
     setExtraAmountDisplay(extraAmount > 0 ? numberToInputDisplay(extraAmount) : '');
     setExtraNoteInput(extraNote);
@@ -411,6 +468,7 @@ export function Dashboard({
 
     if (!isCloudMode) {
       setCosts(getPreviewCosts(user.id));
+      setMealAllowance(getUserMealAllowance(user.id));
       setMonthlyIncomes(getUserMonthlyIncomes(user.id));
       setLoading(false);
       return;
@@ -454,14 +512,18 @@ export function Dashboard({
       }
     );
 
-    void fetchFirestoreSalary(user.id)
-      .then((cloudSalary) => {
-        if (cloudSalary !== null && cloudSalary > 0) {
-          setSalary(cloudSalary);
+    void fetchFirestoreUserSettings(user.id)
+      .then((settings) => {
+        if (!settings) return;
+        if (settings.salary > 0) {
+          setSalary(settings.salary);
+        }
+        if (settings.mealAllowance > 0) {
+          setMealAllowance(settings.mealAllowance);
         }
       })
       .catch(() => {
-        // Ignore silent salary read errors if user_settings doc doesn't exist yet
+        // Ignore silent settings read errors if user_settings doc doesn't exist yet
       });
 
     return () => {
@@ -471,8 +533,8 @@ export function Dashboard({
   }, [user.id, isCloudMode]);
 
   const handleSaveCost = async (input: FixedCostInput, existingId?: string) => {
-    if (!isCloudMode) {
-      if (existingId) {
+    if (existingId) {
+      if (!isCloudMode) {
         const updated = updatePreviewCost(user.id, existingId, {
           description: input.description,
           category: input.category,
@@ -488,36 +550,72 @@ export function Dashboard({
           setCosts((prev) => prev.map((c) => (c.id === existingId ? updated : c)));
         }
       } else {
-        const createdBatch = createPreviewCostsBatch(user.id, input);
-        setCosts((prev) => [...createdBatch, ...prev]);
-        if (createdBatch.length > 1) {
-          showToast(
-            `${createdBatch.length} lançamentos recorrentes criados (${getFrequencyLabel(input.frequency).toLowerCase()}).`
-          );
-        }
-        if (!showAllMonths && createdBatch[0]) {
-          const parts = parseISODateParts(createdBatch[0].due_date);
-          setSelectedYear(parts.year);
-          setSelectedMonth(parts.month);
-        }
+        await updateFirestoreCostDetails(existingId, input);
       }
       return;
     }
 
-    if (existingId) {
-      await updateFirestoreCostDetails(existingId, input);
-    } else {
-      const createdBatch = await createFirestoreCostsBatch(user.id, input);
-      if (createdBatch.length > 1) {
+    const count = input.is_recurring ? Math.max(1, Math.min(24, input.repeat_count ?? 1)) : 1;
+    const projectedDates: string[] = [];
+    let cursorDate = input.due_date;
+    for (let i = 0; i < count; i++) {
+      projectedDates.push(cursorDate);
+      cursorDate = getNextCycleDate(cursorDate, input.frequency);
+    }
+
+    const validDates: string[] = [];
+    const skippedItems: SkippedDuplicateItem[] = [];
+
+    for (const dateISO of projectedDates) {
+      const match = findDuplicateCost(costs, {
+        description: input.description,
+        amount: input.amount,
+        due_date: dateISO,
+        is_recurring: input.is_recurring,
+        frequency: input.frequency,
+      });
+
+      if (match) {
+        skippedItems.push({
+          attemptedDescription: input.description,
+          attemptedAmount: input.amount,
+          attemptedDueDate: dateISO,
+          existingCost: match.existing,
+          reason: match.reason,
+        });
+      } else {
+        validDates.push(dateISO);
+      }
+    }
+
+    if (validDates.length > 0) {
+      const createdBatch = !isCloudMode
+        ? createPreviewCostsBatch(user.id, input, validDates)
+        : await createFirestoreCostsBatch(user.id, input, validDates);
+
+      if (!isCloudMode) {
+        setCosts((prev) => [...createdBatch, ...prev]);
+      }
+
+      if (skippedItems.length === 0 && createdBatch.length > 1) {
         showToast(
           `${createdBatch.length} lançamentos recorrentes criados (${getFrequencyLabel(input.frequency).toLowerCase()}).`
         );
       }
+
       if (!showAllMonths && createdBatch[0]) {
         const parts = parseISODateParts(createdBatch[0].due_date);
         setSelectedYear(parts.year);
         setSelectedMonth(parts.month);
       }
+    }
+
+    if (skippedItems.length > 0) {
+      setDuplicateNotice({
+        items: skippedItems,
+        source: 'novo_lancamento',
+        createdCount: validDates.length,
+      });
     }
   };
 
@@ -545,24 +643,25 @@ export function Dashboard({
   const createNextRecurringCycle = async (cost: FixedCost): Promise<string> => {
     if (!isCloudMode) {
       const freq = cost.frequency ?? 'mensal';
-      const nextDueDate = createPreviewCostsBatch(user.id, {
+      const nextDueDateISO = getNextCycleDate(cost.due_date, freq);
+      const created = createPreviewCostsBatch(user.id, {
         description: cost.description,
         category: cost.category,
         cost_type: getCostType(cost),
         amount: cost.amount,
-        due_date: cost.due_date,
+        due_date: nextDueDateISO,
         recurrence: 'mensal',
         is_recurring: true,
         frequency: freq,
         auto_renew: cost.auto_renew ?? true,
         repeat_count: 1,
       });
-      const first = nextDueDate[0];
+      const first = created[0];
       if (first) {
         setCosts((prev) => [first, ...prev]);
         return first.due_date;
       }
-      return cost.due_date;
+      return nextDueDateISO;
     }
 
     return createNextFirestoreRecurringCycle(user.id, cost);
@@ -572,10 +671,42 @@ export function Dashboard({
     const recurring = isCostRecurring(cost);
     if (!cost.is_paid && recurring) {
       if (cost.auto_renew) {
+        const freq = cost.frequency ?? 'mensal';
+        const nextDueDate = getNextCycleDate(cost.due_date, freq);
+        const duplicate = findDuplicateCost(
+          costs,
+          {
+            description: cost.description,
+            amount: cost.amount,
+            due_date: nextDueDate,
+            is_recurring: true,
+            frequency: freq,
+          },
+          cost.id
+        );
+
         await applyPaidState(cost, true);
-        const nextDueDate = await createNextRecurringCycle(cost);
+
+        if (duplicate) {
+          setDuplicateNotice({
+            source: 'recorrencia',
+            paidSourceDescription: cost.description,
+            items: [
+              {
+                attemptedDescription: cost.description,
+                attemptedAmount: cost.amount,
+                attemptedDueDate: nextDueDate,
+                existingCost: duplicate.existing,
+                reason: duplicate.reason,
+              },
+            ],
+          });
+          return;
+        }
+
+        const createdDueDate = await createNextRecurringCycle(cost);
         showToast(
-          `Pago! Próximo vencimento recorrente criado para ${formatDateBR(nextDueDate)}.`
+          `Pago! Próximo vencimento recorrente criado para ${formatDateBR(createdDueDate)}.`
         );
         return;
       }
@@ -620,9 +751,42 @@ export function Dashboard({
     if (!pendingRecurrenceCost) return;
     setRecurrenceLoading(true);
     try {
+      const freq = pendingRecurrenceCost.frequency ?? 'mensal';
+      const nextDueDate = getNextCycleDate(pendingRecurrenceCost.due_date, freq);
+      const duplicate = findDuplicateCost(
+        costs,
+        {
+          description: pendingRecurrenceCost.description,
+          amount: pendingRecurrenceCost.amount,
+          due_date: nextDueDate,
+          is_recurring: true,
+          frequency: freq,
+        },
+        pendingRecurrenceCost.id
+      );
+
       await applyPaidState(pendingRecurrenceCost, true);
-      const nextDueDate = await createNextRecurringCycle(pendingRecurrenceCost);
-      showToast(`Próximo vencimento criado para ${formatDateBR(nextDueDate)}.`);
+
+      if (duplicate) {
+        setDuplicateNotice({
+          source: 'recorrencia',
+          paidSourceDescription: pendingRecurrenceCost.description,
+          items: [
+            {
+              attemptedDescription: pendingRecurrenceCost.description,
+              attemptedAmount: pendingRecurrenceCost.amount,
+              attemptedDueDate: nextDueDate,
+              existingCost: duplicate.existing,
+              reason: duplicate.reason,
+            },
+          ],
+        });
+        setPendingRecurrenceCost(null);
+        return;
+      }
+
+      const createdDueDate = await createNextRecurringCycle(pendingRecurrenceCost);
+      showToast(`Próximo vencimento criado para ${formatDateBR(createdDueDate)}.`);
       setPendingRecurrenceCost(null);
     } finally {
       setRecurrenceLoading(false);
@@ -703,11 +867,15 @@ export function Dashboard({
     let periodPaidTotal = 0;
     let fixedTotal = 0;
     let variableTotal = 0;
+    let foodTotal = 0;
 
     const currentMonthPrefix = `${initialParts.year}-${String(initialParts.month).padStart(2, '0')}`;
 
     for (const cost of typeScopedPeriodCosts) {
       periodTotal += cost.amount;
+      if (cost.category === 'Alimentação') {
+        foodTotal += cost.amount;
+      }
       if (getCostType(cost) === 'variavel') {
         variableTotal += cost.amount;
       } else {
@@ -753,6 +921,7 @@ export function Dashboard({
       paidProgress,
       fixedTotal,
       variableTotal,
+      foodTotal,
     };
   }, [typeScopedPeriodCosts, showAllMonths, todayISO, initialParts.year, initialParts.month]);
 
@@ -1022,13 +1191,13 @@ export function Dashboard({
           className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 mb-4"
         >
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Left: Salary, 13th Salary (Nov/Dec), Extra Income & Commitment Metric */}
+            {/* Left: Salary, VR/VA, 13th Salary (Nov/Dec), Extra Income & Commitment Metric */}
             <div className="lg:pr-6 lg:border-r border-slate-100 dark:border-slate-800">
               <div className="flex items-center justify-between gap-3 mb-2">
                 <div className="flex items-baseline gap-2.5 flex-wrap">
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    {!showAllMonths && (thirteenthAmount > 0 || extraAmount > 0)
-                      ? 'Renda do mês'
+                    {mealAllowance > 0 || (!showAllMonths && (thirteenthAmount > 0 || extraAmount > 0))
+                      ? 'Renda considerada'
                       : 'Salário base mensal'}
                   </span>
                   {!editingSalary && totalMonthlyIncome > 0 && (
@@ -1050,114 +1219,139 @@ export function Dashboard({
                 )}
               </div>
 
-              {/* Monthly composition & quick income actions (13th in Nov/Dec + Extra in any month) */}
-              {!showAllMonths && !editingSalary && (
+              {/* Monthly composition & quick income actions (VR/VA + 13th in Nov/Dec + Extra in any month) */}
+              {!editingSalary && (
                 <div className="mb-3 space-y-2">
-                  {(thirteenthAmount > 0 || extraAmount > 0) && (
+                  {(mealAllowance > 0 || (!showAllMonths && (thirteenthAmount > 0 || extraAmount > 0))) && (
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
                       {salary > 0 ? `Base ${formatCurrencyBRL(salary)}` : 'Sem salário base'}
-                      {thirteenthAmount > 0 && ` + 13º ${formatCurrencyBRL(thirteenthAmount)}`}
-                      {extraAmount > 0 &&
+                      {mealAllowance > 0 && ` + VR/VA ${formatCurrencyBRL(mealAllowance)}`}
+                      {!showAllMonths && thirteenthAmount > 0 && ` + 13º ${formatCurrencyBRL(thirteenthAmount)}`}
+                      {!showAllMonths && extraAmount > 0 &&
                         ` + Extra ${formatCurrencyBRL(extraAmount)}${
                           extraNote ? ` (${extraNote})` : ''
                         }`}
                     </p>
                   )}
 
-                  {!editingExtra && !editingThirteenth && (
+                  {!editingMealAllowance && !editingExtra && !editingThirteenth && (
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
-                      {isNovOrDec && (
-                        includeThirteenth ? (
-                          <div className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
-                            <span className="font-medium text-[#15803D] dark:text-emerald-400">
-                              13º ativo:
-                            </span>
-                            {salary > 0 && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={savingThirteenth}
-                                  onClick={() =>
-                                    void persistThirteenth(
-                                      true,
-                                      Math.round((salary / 2) * 100) / 100
-                                    )
-                                  }
-                                  className={`px-1.5 py-0.5 rounded border transition-colors ${
-                                    Math.abs(thirteenthAmount - salary / 2) < 0.05
-                                      ? 'bg-[#F0FDF4] dark:bg-emerald-950/50 border-[#BBF7D0] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-medium'
-                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
-                                  }`}
-                                >
-                                  50%
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={savingThirteenth}
-                                  onClick={() => void persistThirteenth(true, salary)}
-                                  className={`px-1.5 py-0.5 rounded border transition-colors ${
-                                    Math.abs(thirteenthAmount - salary) < 0.05
-                                      ? 'bg-[#F0FDF4] dark:bg-emerald-950/50 border-[#BBF7D0] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-medium'
-                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
-                                  }`}
-                                >
-                                  100%
-                                </button>
-                              </>
-                            )}
-                            <button
-                              type="button"
-                              disabled={savingThirteenth}
-                              onClick={handleOpenThirteenthEditor}
-                              className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200 transition-colors"
-                            >
-                              Valor
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingThirteenth}
-                              onClick={() => void persistThirteenth(false, 0)}
-                              className="text-slate-400 dark:text-slate-500 hover:text-[#DC2626] dark:hover:text-red-400 transition-colors ml-0.5"
-                            >
-                              Remover
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={savingThirteenth}
-                            onClick={() => void handleToggleThirteenthClick()}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#15803D] dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
-                          >
-                            <Plus className="w-3 h-3" aria-hidden="true" />
-                            <span>Incluir 13º salário</span>
-                          </button>
-                        )
-                      )}
-
-                      {isNovOrDec && (
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                          ·
-                        </span>
-                      )}
-
                       <button
                         type="button"
-                        onClick={handleOpenExtraEditor}
+                        onClick={handleOpenMealAllowanceEditor}
                         className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#15803D] dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
                       >
-                        {extraAmount > 0 ? (
+                        {mealAllowance > 0 ? (
                           <>
                             <Pencil className="w-3 h-3" aria-hidden="true" />
-                            <span>Editar renda extra</span>
+                            <span>Editar VR/VA</span>
                           </>
                         ) : (
                           <>
                             <Plus className="w-3 h-3" aria-hidden="true" />
-                            <span>Renda extra no mês</span>
+                            <span>Inserir VR/VA</span>
                           </>
                         )}
                       </button>
+
+                      {!showAllMonths && isNovOrDec && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                            ·
+                          </span>
+                          {includeThirteenth ? (
+                            <div className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
+                              <span className="font-medium text-[#15803D] dark:text-emerald-400">
+                                13º ativo:
+                              </span>
+                              {salary > 0 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={savingThirteenth}
+                                    onClick={() =>
+                                      void persistThirteenth(
+                                        true,
+                                        Math.round((salary / 2) * 100) / 100
+                                      )
+                                    }
+                                    className={`px-1.5 py-0.5 rounded border transition-colors ${
+                                      Math.abs(thirteenthAmount - salary / 2) < 0.05
+                                        ? 'bg-[#F0FDF4] dark:bg-emerald-950/50 border-[#BBF7D0] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-medium'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    50%
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={savingThirteenth}
+                                    onClick={() => void persistThirteenth(true, salary)}
+                                    className={`px-1.5 py-0.5 rounded border transition-colors ${
+                                      Math.abs(thirteenthAmount - salary) < 0.05
+                                        ? 'bg-[#F0FDF4] dark:bg-emerald-950/50 border-[#BBF7D0] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-medium'
+                                        : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
+                                    }`}
+                                  >
+                                    100%
+                                  </button>
+                                </>
+                              )}
+                              <button
+                                type="button"
+                                disabled={savingThirteenth}
+                                onClick={handleOpenThirteenthEditor}
+                                className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200 transition-colors"
+                              >
+                                Valor
+                              </button>
+                              <button
+                                type="button"
+                                disabled={savingThirteenth}
+                                onClick={() => void persistThirteenth(false, 0)}
+                                className="text-slate-400 dark:text-slate-500 hover:text-[#DC2626] dark:hover:text-red-400 transition-colors ml-0.5"
+                              >
+                                Remover
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={savingThirteenth}
+                              onClick={() => void handleToggleThirteenthClick()}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#15803D] dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
+                            >
+                              <Plus className="w-3 h-3" aria-hidden="true" />
+                              <span>Incluir 13º salário</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+
+                      {!showAllMonths && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                            ·
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleOpenExtraEditor}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#15803D] dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
+                          >
+                            {extraAmount > 0 ? (
+                              <>
+                                <Pencil className="w-3 h-3" aria-hidden="true" />
+                                <span>Editar renda extra</span>
+                              </>
+                            ) : (
+                              <>
+                                <Plus className="w-3 h-3" aria-hidden="true" />
+                                <span>Renda extra no mês</span>
+                              </>
+                            )}
+                          </button>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1204,6 +1398,63 @@ export function Dashboard({
                   >
                     Cancelar
                   </button>
+                </div>
+              ) : editingMealAllowance ? (
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[160px]">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-500 dark:text-slate-400 font-mono pointer-events-none">
+                        R$
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoFocus
+                        aria-label="Valor de vale refeição ou alimentação em reais"
+                        placeholder="0,00"
+                        value={mealAllowanceInputDisplay}
+                        onChange={(e) => setMealAllowanceInputDisplay(formatMoneyInput(e.target.value))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveMealAllowance();
+                          } else if (e.key === 'Escape') {
+                            setEditingMealAllowance(false);
+                          }
+                        }}
+                        className="w-full h-9 pl-9 pr-3 text-sm font-mono tabular-nums text-right bg-[#F8FAFC] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-slate-100 focus:outline-none focus:border-[#15803D] dark:focus:border-emerald-500"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingMealAllowance}
+                      onClick={() => void handleSaveMealAllowance()}
+                      className="h-9 px-3.5 text-xs font-medium text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      {savingMealAllowance ? 'Salvando...' : 'Salvar VR/VA'}
+                    </button>
+                    {mealAllowance > 0 && (
+                      <button
+                        type="button"
+                        disabled={savingMealAllowance}
+                        onClick={() => void handleSaveMealAllowance(0)}
+                        className="h-9 px-3 text-xs font-medium text-[#DC2626] dark:text-red-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-[#FEF2F2] dark:hover:bg-red-950/30 transition-colors whitespace-nowrap"
+                      >
+                        Remover
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={savingMealAllowance}
+                      onClick={() => setEditingMealAllowance(false)}
+                      className="h-9 px-3 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Gastos da categoria Alimentação serão debitados automaticamente do VR/VA antes de descontar da renda normal.
+                  </p>
                 </div>
               ) : editingThirteenth ? (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -1328,6 +1579,15 @@ export function Dashboard({
                   const freeBalance = totalMonthlyIncome - summary.periodTotal;
                   const barWidth = Math.min(100, Math.max(0, committedPct));
 
+                  const foodTotal = summary.foodTotal;
+                  const nonFoodTotal = Math.max(0, summary.periodTotal - foodTotal);
+                  const mealDebited = mealAllowance > 0 ? Math.min(mealAllowance, foodTotal) : 0;
+                  const mealRemaining = mealAllowance > 0 ? Math.max(0, mealAllowance - foodTotal) : 0;
+                  const foodOverflowToNormal =
+                    mealAllowance > 0 ? Math.max(0, foodTotal - mealAllowance) : foodTotal;
+                  const normalIncomeFreeBalance =
+                    totalNormalIncome - (nonFoodTotal + foodOverflowToNormal);
+
                   const isOverBudget = committedPct > 100;
                   const isHigh = committedPct > 70 && committedPct <= 90;
                   const isCritical = committedPct > 90;
@@ -1386,6 +1646,51 @@ export function Dashboard({
                         </span>
                       </div>
 
+                      {mealAllowance > 0 ? (
+                        <div className="mt-2.5 pt-2.5 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px] tabular-nums">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-slate-600 dark:text-slate-300 inline-flex items-center gap-1.5">
+                              <Utensils className="w-3 h-3 text-[#15803D] dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                              <span>
+                                VR/VA: {formatCurrencyBRL(mealAllowance)}
+                                {foodTotal > 0 && ` − Alimentação ${formatCurrencyBRL(mealDebited)}`}
+                              </span>
+                            </span>
+                            <span
+                              className={`font-mono font-medium ${
+                                foodOverflowToNormal > 0
+                                  ? 'text-[#D97706] dark:text-amber-400'
+                                  : 'text-[#15803D] dark:text-emerald-400'
+                              }`}
+                            >
+                              {foodOverflowToNormal > 0
+                                ? `Excedente ${formatCurrencyBRL(foodOverflowToNormal)} na renda`
+                                : `Saldo VR/VA: ${formatCurrencyBRL(mealRemaining)}`}
+                            </span>
+                          </div>
+                          {totalNormalIncome > 0 && (
+                            <p className="text-slate-500 dark:text-slate-400">
+                              Renda normal ({formatCurrencyBRL(totalNormalIncome)}): livre{' '}
+                              <span
+                                className={`font-mono font-medium ${
+                                  normalIncomeFreeBalance < 0
+                                    ? 'text-[#DC2626] dark:text-red-400'
+                                    : 'text-[#0F172A] dark:text-slate-200'
+                                }`}
+                              >
+                                {formatCurrencyBRL(normalIncomeFreeBalance)}
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        foodTotal > 0 && (
+                          <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                            Alimentação ({formatCurrencyBRL(foodTotal)}) debitada da renda normal (sem VR/VA)
+                          </p>
+                        )
+                      )}
+
                       {typeFilter === 'todos' && summary.periodTotal > 0 && (
                         <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                           Fixos: {fixedPct.toFixed(1).replace('.', ',')}% da renda · Variáveis:{' '}
@@ -1397,7 +1702,7 @@ export function Dashboard({
                 })()
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Defina seu salário mensal para acompanhar o percentual de comprometimento e o saldo livre do mês.
+                  Defina seu salário mensal ou VR/VA para acompanhar o percentual de comprometimento e o saldo livre do mês.
                 </p>
               )}
             </div>
@@ -2124,6 +2429,14 @@ export function Dashboard({
           }}
         />
       )}
+
+      {/* Duplicate Detection Pop-up */}
+      {duplicateNotice && (
+        <DuplicateNoticeModal
+          notice={duplicateNotice}
+          onClose={() => setDuplicateNotice(null)}
+        />
+      )}
       </div>
 
       {/* Minimalist Export Modal (outside print:hidden so print layout renders cleanly) */}
@@ -2138,6 +2451,7 @@ export function Dashboard({
           referenceMonth={showAllMonths ? initialParts.month : selectedMonth}
           todayISO={todayISO}
           baseSalary={salary}
+          mealAllowance={mealAllowance}
           thirteenthAmount={thirteenthAmount}
           extraAmount={extraAmount}
           extraNote={extraNote}

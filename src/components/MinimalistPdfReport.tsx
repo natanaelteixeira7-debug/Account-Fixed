@@ -17,6 +17,7 @@ interface MinimalistPdfReportProps {
   referenceMonth: number;
   todayISO: string;
   baseSalary: number;
+  mealAllowance: number;
   thirteenthAmount: number;
   extraAmount: number;
   extraNote: string;
@@ -170,6 +171,7 @@ export function MinimalistPdfReport({
   referenceMonth,
   todayISO,
   baseSalary,
+  mealAllowance,
   thirteenthAmount,
   extraAmount,
   extraNote,
@@ -245,6 +247,7 @@ export function MinimalistPdfReport({
       fixedTotal,
       variableTotal,
       fixedPct,
+      foodTotal: categoryTotals['Alimentação'],
       categories,
     };
   }, [costs, todayISO]);
@@ -298,7 +301,10 @@ export function MinimalistPdfReport({
     return months;
   }, [allCosts, typeFilter, referenceYear, referenceMonth]);
 
-  const totalIncome = baseSalary + thirteenthAmount + extraAmount;
+  const normalIncome = baseSalary + thirteenthAmount + extraAmount;
+  const totalIncome = normalIncome + mealAllowance;
+  const mealRemaining = mealAllowance > 0 ? Math.max(0, mealAllowance - metrics.foodTotal) : 0;
+  const foodOverflow = mealAllowance > 0 ? Math.max(0, metrics.foodTotal - mealAllowance) : metrics.foodTotal;
   const maxMonthTotal = Math.max(1, ...sixMonthSeries.map((m) => m.total));
   const hasSixMonthData = sixMonthSeries.some((m) => m.total > 0);
   const maxCategoryAmount = Math.max(1, ...(metrics.categories.map((c) => c.amount)));
@@ -373,9 +379,10 @@ export function MinimalistPdfReport({
                 </span>
               </div>
 
-              {(thirteenthAmount > 0 || extraAmount > 0) && (
+              {(mealAllowance > 0 || thirteenthAmount > 0 || extraAmount > 0) && (
                 <p className="text-[10px] text-slate-500 mb-2 tabular-nums">
                   {baseSalary > 0 ? `Base ${formatCurrencyBRL(baseSalary)}` : 'Sem base'}
+                  {mealAllowance > 0 && ` + VR/VA ${formatCurrencyBRL(mealAllowance)}`}
                   {thirteenthAmount > 0 && ` + 13º ${formatCurrencyBRL(thirteenthAmount)}`}
                   {extraAmount > 0 &&
                     ` + Extra ${formatCurrencyBRL(extraAmount)}${
@@ -405,6 +412,17 @@ export function MinimalistPdfReport({
                   {formatCurrencyBRL(freeBalance)}
                 </span>
               </div>
+
+              {mealAllowance > 0 && (
+                <p className="text-[10px] text-slate-500 mt-1.5 pt-1.5 border-t border-slate-200 tabular-nums">
+                  VR/VA {formatCurrencyBRL(mealAllowance)} − Alimentação {formatCurrencyBRL(metrics.foodTotal)} ={' '}
+                  <span className={mealRemaining > 0 ? 'font-medium text-[#15803D]' : 'font-medium text-[#D97706]'}>
+                    {mealRemaining > 0
+                      ? `Saldo VR/VA ${formatCurrencyBRL(mealRemaining)}`
+                      : `Excedente na renda ${formatCurrencyBRL(foodOverflow)}`}
+                  </span>
+                </p>
+              )}
             </div>
           );
         })()}

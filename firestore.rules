@@ -105,7 +105,7 @@ service cloud.firestore {
 
     function isValidUserSettings(data) {
       return data.keys().hasAll(['user_id', 'monthly_salary', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['user_id', 'monthly_salary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['user_id', 'monthly_salary', 'meal_allowance', 'createdAt', 'updatedAt'])
         && data.user_id is string
         && data.user_id.size() >= 1
         && data.user_id.size() <= 128
@@ -113,6 +113,7 @@ service cloud.firestore {
         && data.monthly_salary is number
         && data.monthly_salary >= 0
         && data.monthly_salary <= 100000000
+        && (!('meal_allowance' in data) || (data.meal_allowance is number && data.meal_allowance >= 0 && data.meal_allowance <= 100000000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -201,7 +202,10 @@ service cloud.firestore {
         && incoming().user_id == existing().user_id
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['monthly_salary', 'updatedAt']);
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['monthly_salary', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['meal_allowance', 'updatedAt'])
+        );
       allow delete: if isVerified() && isValidId(userId) && userId == request.auth.uid;
     }
 

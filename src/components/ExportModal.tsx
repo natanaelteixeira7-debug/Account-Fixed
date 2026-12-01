@@ -17,6 +17,7 @@ interface ExportModalProps {
   referenceMonth: number;
   todayISO: string;
   baseSalary: number;
+  mealAllowance: number;
   thirteenthAmount: number;
   extraAmount: number;
   extraNote: string;
@@ -36,13 +37,14 @@ export function ExportModal({
   referenceMonth,
   todayISO,
   baseSalary,
+  mealAllowance,
   thirteenthAmount,
   extraAmount,
   extraNote,
   onClose,
   onExported,
 }: ExportModalProps) {
-  const totalIncome = baseSalary + thirteenthAmount + extraAmount;
+  const totalIncome = baseSalary + mealAllowance + thirteenthAmount + extraAmount;
   const [includeIncome, setIncludeIncome] = useState(totalIncome > 0);
   const [includePaid, setIncludePaid] = useState(true);
   const [previewTab, setPreviewTab] = useState<PreviewTab>('pdf');
@@ -58,6 +60,7 @@ export function ExportModal({
       costs,
       todayISO,
       baseSalary,
+      mealAllowance,
       thirteenthAmount,
       extraAmount,
       extraNote,
@@ -70,6 +73,7 @@ export function ExportModal({
       costs,
       todayISO,
       baseSalary,
+      mealAllowance,
       thirteenthAmount,
       extraAmount,
       extraNote,
@@ -228,6 +232,7 @@ export function ExportModal({
                   referenceMonth={referenceMonth}
                   todayISO={todayISO}
                   baseSalary={baseSalary}
+                  mealAllowance={mealAllowance}
                   thirteenthAmount={thirteenthAmount}
                   extraAmount={extraAmount}
                   extraNote={extraNote}
@@ -307,6 +312,7 @@ export function ExportModal({
           referenceMonth={referenceMonth}
           todayISO={todayISO}
           baseSalary={baseSalary}
+          mealAllowance={mealAllowance}
           thirteenthAmount={thirteenthAmount}
           extraAmount={extraAmount}
           extraNote={extraNote}
