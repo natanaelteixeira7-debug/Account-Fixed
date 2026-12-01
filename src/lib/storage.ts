@@ -3,6 +3,7 @@ import type {
   CostType,
   FixedCost,
   FixedCostInput,
+  MonthlyIncome,
   RecurrenceFrequency,
 } from '../types/finance';
 import { getTodayISO, addDaysISO, getNextCycleDate } from './dateAndFormat';
@@ -23,6 +24,7 @@ function usernameToEmail(username: string): string {
 
 const PIN_KEY_PREFIX = 'cf_pin_hash_';
 const SALARY_KEY_PREFIX = 'cf_salary_v1_';
+const MONTHLY_INCOME_KEY_PREFIX = 'af_monthly_income_v1_';
 const PREVIEW_USERS_KEY = 'cf_preview_users_v1';
 const PREVIEW_SESSION_KEY = 'cf_preview_session_v1';
 const PREVIEW_COSTS_KEY = 'cf_preview_costs_v1';
@@ -129,6 +131,32 @@ export function saveUserSalary(userId: string, salary: number): void {
   } catch {
     // Ignore storage errors
   }
+}
+
+export function getUserMonthlyIncomes(userId: string): Record<string, MonthlyIncome> {
+  try {
+    const raw = localStorage.getItem(`${MONTHLY_INCOME_KEY_PREFIX}${userId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, MonthlyIncome>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveUserMonthlyIncome(
+  userId: string,
+  monthKey: string,
+  income: MonthlyIncome
+): Record<string, MonthlyIncome> {
+  const current = getUserMonthlyIncomes(userId);
+  const next = { ...current, [monthKey]: income };
+  try {
+    localStorage.setItem(`${MONTHLY_INCOME_KEY_PREFIX}${userId}`, JSON.stringify(next));
+  } catch {
+    // Ignore storage errors
+  }
+  return next;
 }
 
 // --- Preview Mode Local Auth & Storage ---

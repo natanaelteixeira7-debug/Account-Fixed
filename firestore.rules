@@ -111,6 +111,51 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMonthlyIncome(data) {
+      return data.keys().hasAll([
+          'user_id',
+          'month_key',
+          'include_thirteenth',
+          'thirteenth_amount',
+          'extra_amount',
+          'extra_note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'user_id',
+          'month_key',
+          'include_thirteenth',
+          'thirteenth_amount',
+          'extra_amount',
+          'extra_note',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.user_id is string
+        && data.user_id.size() >= 1
+        && data.user_id.size() <= 128
+        && data.user_id == request.auth.uid
+        && data.month_key is string
+        && data.month_key.size() == 7
+        && data.month_key.matches('^[0-9]{4}-(0[1-9]|1[0-2])$')
+        && data.include_thirteenth is bool
+        && data.thirteenth_amount is number
+        && data.thirteenth_amount >= 0
+        && data.thirteenth_amount <= 100000000
+        && (
+          (!data.include_thirteenth && data.thirteenth_amount == 0)
+          || (data.include_thirteenth && data.month_key.matches('^[0-9]{4}-(11|12)$'))
+        )
+        && data.extra_amount is number
+        && data.extra_amount >= 0
+        && data.extra_amount <= 100000000
+        && data.extra_note is string
+        && data.extra_note.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     match /fixed_costs/{costId} {
       allow get: if isVerified() && isValidId(costId) && existing().user_id == request.auth.uid;
       allow list: if isVerified() && existing().user_id == request.auth.uid;
@@ -152,6 +197,30 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['monthly_salary', 'updatedAt']);
       allow delete: if isVerified() && isValidId(userId) && userId == request.auth.uid;
+    }
+
+    match /monthly_incomes/{incomeId} {
+      allow get: if isVerified() && isValidId(incomeId) && existing().user_id == request.auth.uid;
+      allow list: if isVerified() && existing().user_id == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(incomeId)
+        && isValidMonthlyIncome(incoming())
+        && incomeId == request.auth.uid + '_' + incoming().month_key
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(incomeId)
+        && isValidMonthlyIncome(incoming())
+        && existing().user_id == request.auth.uid
+        && incoming().user_id == existing().user_id
+        && incoming().month_key == existing().month_key
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['include_thirteenth', 'thirteenth_amount', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly(['extra_amount', 'extra_note', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(incomeId) && existing().user_id == request.auth.uid;
     }
   }
 }

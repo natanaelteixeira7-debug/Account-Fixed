@@ -129,6 +129,63 @@
         }
       },
       "required": ["user_id", "monthly_salary", "createdAt", "updatedAt"]
+    },
+    "MonthlyIncome": {
+      "title": "MonthlyIncome",
+      "description": "Ajustes mensais de renda (13º salário em Novembro/Dezembro e renda extra em qualquer mês).",
+      "type": "object",
+      "properties": {
+        "user_id": {
+          "type": "string",
+          "description": "UID do usuário proprietário no Firebase Auth.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "month_key": {
+          "type": "string",
+          "description": "Mês de referência no formato YYYY-MM.",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"
+        },
+        "include_thirteenth": {
+          "type": "boolean",
+          "description": "Indica se o 13º salário foi incluído neste mês (permitido em Novembro e Dezembro)."
+        },
+        "thirteenth_amount": {
+          "type": "number",
+          "description": "Valor do 13º salário considerado no mês."
+        },
+        "extra_amount": {
+          "type": "number",
+          "description": "Valor extra adicionado sobre o salário no mês."
+        },
+        "extra_note": {
+          "type": "string",
+          "description": "Descrição curta opcional para o valor extra.",
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na criação."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp do servidor na última atualização."
+        }
+      },
+      "required": [
+        "user_id",
+        "month_key",
+        "include_thirteenth",
+        "thirteenth_amount",
+        "extra_amount",
+        "extra_note",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -143,6 +200,12 @@
         "$ref": "#/entities/UserSettings"
       },
       "description": "Documento privado de configurações financeiras indexado pelo UID do usuário."
+    },
+    "/monthly_incomes/{incomeId}": {
+      "schema": {
+        "$ref": "#/entities/MonthlyIncome"
+      },
+      "description": "Ajustes mensais de renda (13º salário em Nov/Dez e valores extras mensais) por usuário e mês."
     }
   }
 }

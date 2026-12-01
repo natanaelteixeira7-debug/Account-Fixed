@@ -12,14 +12,21 @@ import {
   writeBatch,
   type Unsubscribe,
 } from 'firebase/firestore';
-import type { FixedCost, FixedCostInput, RecurrenceFrequency } from '../types/finance';
+import type {
+  FixedCost,
+  FixedCostInput,
+  MonthlyIncome,
+  RecurrenceFrequency,
+} from '../types/finance';
 import { getNextCycleDate } from './dateAndFormat';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { saveUserSalary } from './storage';
+import { saveUserMonthlyIncome, saveUserSalary } from './storage';
 
 const COSTS_COLLECTION = 'fixed_costs';
 const SETTINGS_COLLECTION = 'user_settings';
+const MONTHLY_INCOMES_COLLECTION = 'monthly_incomes';
 const FIRESTORE_CACHE_PREFIX = 'af_firestore_cache_v1_';
+const INCOME_CACHE_PREFIX = 'af_income_cache_v1_';
 
 function sanitizeDescription(raw: string): string {
   const trimmed = raw.trim();
@@ -301,3 +308,169 @@ export async function saveFirestoreSalary(userId: string, salary: number): Promi
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }
+
+function sanitizeMonthKey(raw: string): string {
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(raw)) return raw;
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function sanitizeExtraNote(raw: string): string {
+  return raw.trim().slice(0, 80);
+}
+
+export function getCachedMonthlyIncomes(userId: string): Record<string, MonthlyIncome> | null {
+  try {
+    const raw = localStorage.getItem(`${INCOME_CACHE_PREFIX}${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, MonthlyIncome>;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedMonthlyIncomes(
+  userId: string,
+  map: Record<string, MonthlyIncome>
+): void {
+  try {
+    localStorage.setItem(`${INCOME_CACHE_PREFIX}${userId}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function subscribeMonthlyIncomes(
+  userId: string,
+  onData: (incomes: Record<string, MonthlyIncome>) => void,
+  onError: (err: Error) => void
+): Unsubscribe {
+  const q = query(collection(db, MONTHLY_INCOMES_COLLECTION), where('user_id', '==', userId));
+
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const map: Record<string, MonthlyIncome> = {};
+      for (const docSnap of snapshot.docs) {
+        const data = docSnap.data();
+        const monthKey = String(data.month_key ?? '');
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) continue;
+        map[monthKey] = {
+          month_key: monthKey,
+          include_thirteenth: Boolean(data.include_thirteenth),
+          thirteenth_amount: Number(data.thirteenth_amount ?? 0),
+          extra_amount: Number(data.extra_amount ?? 0),
+          extra_note: String(data.extra_note ?? ''),
+        };
+      }
+      setCachedMonthlyIncomes(userId, map);
+      onData(map);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, MONTHLY_INCOMES_COLLECTION);
+      } catch (wrapped) {
+        onError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+      }
+    }
+  );
+}
+
+export async function saveFirestoreThirteenthSalary(
+  userId: string,
+  monthKey: string,
+  includeThirteenth: boolean,
+  thirteenthAmount: number
+): Promise<void> {
+  const safeMonthKey = sanitizeMonthKey(monthKey);
+  const isNovOrDec = /^\d{4}-(11|12)$/.test(safeMonthKey);
+  const safeInclude = isNovOrDec && Boolean(includeThirteenth);
+  const safeAmount = safeInclude ? sanitizeAmount(thirteenthAmount) : 0;
+
+  const docId = `${userId}_${safeMonthKey}`;
+  const path = `${MONTHLY_INCOMES_COLLECTION}/${docId}`;
+  const docRef = doc(db, MONTHLY_INCOMES_COLLECTION, docId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const currentData = existingSnap.exists() ? existingSnap.data() : null;
+    saveUserMonthlyIncome(userId, safeMonthKey, {
+      month_key: safeMonthKey,
+      include_thirteenth: safeInclude,
+      thirteenth_amount: safeAmount,
+      extra_amount: Number(currentData?.extra_amount ?? 0),
+      extra_note: String(currentData?.extra_note ?? ''),
+    });
+
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        include_thirteenth: safeInclude,
+        thirteenth_amount: safeAmount,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        user_id: userId,
+        month_key: safeMonthKey,
+        include_thirteenth: safeInclude,
+        thirteenth_amount: safeAmount,
+        extra_amount: 0,
+        extra_note: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function saveFirestoreExtraIncome(
+  userId: string,
+  monthKey: string,
+  extraAmount: number,
+  extraNote: string
+): Promise<void> {
+  const safeMonthKey = sanitizeMonthKey(monthKey);
+  const safeAmount = sanitizeAmount(extraAmount);
+  const safeNote = safeAmount > 0 ? sanitizeExtraNote(extraNote) : '';
+
+  const docId = `${userId}_${safeMonthKey}`;
+  const path = `${MONTHLY_INCOMES_COLLECTION}/${docId}`;
+  const docRef = doc(db, MONTHLY_INCOMES_COLLECTION, docId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const currentData = existingSnap.exists() ? existingSnap.data() : null;
+    saveUserMonthlyIncome(userId, safeMonthKey, {
+      month_key: safeMonthKey,
+      include_thirteenth: Boolean(currentData?.include_thirteenth ?? false),
+      thirteenth_amount: Number(currentData?.thirteenth_amount ?? 0),
+      extra_amount: safeAmount,
+      extra_note: safeNote,
+    });
+
+    if (existingSnap.exists()) {
+      await updateDoc(docRef, {
+        extra_amount: safeAmount,
+        extra_note: safeNote,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(docRef, {
+        user_id: userId,
+        month_key: safeMonthKey,
+        include_thirteenth: false,
+        thirteenth_amount: 0,
+        extra_amount: safeAmount,
+        extra_note: safeNote,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+

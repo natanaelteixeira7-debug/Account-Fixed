@@ -172,7 +172,7 @@ export function getDueStatusInfo(
     return { status: 'due_soon', label: 'Vence amanhã', diffDays };
   }
 
-  if (diffDays <= 7) {
+  if (diffDays <= 15) {
     return { status: 'due_soon', label: `Vence em ${diffDays} dias`, diffDays };
   }
 

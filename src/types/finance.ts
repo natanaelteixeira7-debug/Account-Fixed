@@ -14,9 +14,16 @@ export type Recurrence = 'mensal' | 'unica';
 
 export type RecurrenceFrequency = 'semanal' | 'quinzenal' | 'mensal' | 'anual';
 
-export type FilterTab = 'todos' | 'vencidos' | 'a_vencer' | 'pagos';
+export type FilterTab =
+  | 'todos'
+  | 'vencidos'
+  | 'vencimento_proximo'
+  | 'a_vencer'
+  | 'pagos';
 
 export type TypeFilter = 'todos' | 'fixo' | 'variavel';
+
+export type FortnightFilter = 'todos' | '1a' | '2a';
 
 export type DueStatus = 'overdue' | 'due_soon' | 'upcoming' | 'paid';
 
@@ -58,3 +65,12 @@ export interface AuthUser {
   isPreview: boolean;
   monthly_salary?: number;
 }
+
+export interface MonthlyIncome {
+  month_key: string; // YYYY-MM
+  include_thirteenth: boolean;
+  thirteenth_amount: number;
+  extra_amount: number;
+  extra_note: string;
+}
+

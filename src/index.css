@@ -29,3 +29,19 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@media print {
+  html,
+  body,
+  html.dark,
+  html.dark body {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+    color-scheme: light !important;
+  }
+
+  @page {
+    margin: 16mm;
+  }
+}
+

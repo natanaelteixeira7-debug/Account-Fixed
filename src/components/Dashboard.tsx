@@ -24,6 +24,7 @@ import {
   AlertCircle,
   Clock,
   CheckCircle2,
+  Share2,
 } from 'lucide-react';
 import type {
   AuthUser,
@@ -31,6 +32,8 @@ import type {
   FilterTab,
   FixedCost,
   FixedCostInput,
+  FortnightFilter,
+  MonthlyIncome,
   TypeFilter,
 } from '../types/finance';
 import type { Theme } from '../lib/theme';
@@ -42,6 +45,8 @@ import {
   isPinEnabled,
   getUserSalary,
   saveUserSalary,
+  getUserMonthlyIncomes,
+  saveUserMonthlyIncome,
 } from '../lib/storage';
 import {
   createFirestoreCostsBatch,
@@ -49,7 +54,11 @@ import {
   deleteFirestoreCost,
   fetchFirestoreSalary,
   getCachedFirestoreCosts,
+  getCachedMonthlyIncomes,
+  saveFirestoreExtraIncome,
   saveFirestoreSalary,
+  saveFirestoreThirteenthSalary,
+  subscribeMonthlyIncomes,
   subscribeUserCosts,
   toggleFirestoreCostPaid,
   toggleFirestoreCostRecurring,
@@ -76,6 +85,7 @@ import { RecurrenceConfirmModal } from './RecurrenceConfirmModal';
 import { CategoryMonthlyChart } from './CategoryMonthlyChart';
 import { ThemeToggle } from './ThemeToggle';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ExportModal } from './ExportModal';
 
 interface DashboardProps {
   user: AuthUser;
@@ -135,6 +145,7 @@ export function Dashboard({
 
   const [filterTab, setFilterTab] = useState<FilterTab>('todos');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('todos');
+  const [fortnightFilter, setFortnightFilter] = useState<FortnightFilter>('todos');
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllMonths, setShowAllMonths] = useState(false);
   const [selectedYear, setSelectedYear] = useState(initialParts.year);
@@ -159,6 +170,20 @@ export function Dashboard({
   const [salaryInputDisplay, setSalaryInputDisplay] = useState('');
   const [savingSalary, setSavingSalary] = useState(false);
 
+  const [monthlyIncomes, setMonthlyIncomes] = useState<Record<string, MonthlyIncome>>(() =>
+    getUserMonthlyIncomes(user.id)
+  );
+  const [editingExtra, setEditingExtra] = useState(false);
+  const [extraAmountDisplay, setExtraAmountDisplay] = useState('');
+  const [extraNoteInput, setExtraNoteInput] = useState('');
+  const [savingExtra, setSavingExtra] = useState(false);
+
+  const [editingThirteenth, setEditingThirteenth] = useState(false);
+  const [thirteenthAmountDisplay, setThirteenthAmountDisplay] = useState('');
+  const [savingThirteenth, setSavingThirteenth] = useState(false);
+
+  const [showExportModal, setShowExportModal] = useState(false);
+
   const isCloudMode = !user.isPreview;
 
   useEffect(() => {
@@ -178,18 +203,40 @@ export function Dashboard({
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
+  const selectedPeriodPrefix = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+  const isNovOrDec = !showAllMonths && (selectedMonth === 11 || selectedMonth === 12);
+
+  useEffect(() => {
+    setEditingExtra(false);
+    setEditingThirteenth(false);
+  }, [selectedPeriodPrefix, showAllMonths]);
+
+  const currentMonthIncome = !showAllMonths
+    ? monthlyIncomes[selectedPeriodPrefix]
+    : undefined;
+  const includeThirteenth = Boolean(isNovOrDec && currentMonthIncome?.include_thirteenth);
+  const thirteenthAmount = includeThirteenth
+    ? Number(currentMonthIncome?.thirteenth_amount ?? 0)
+    : 0;
+  const extraAmount = !showAllMonths ? Number(currentMonthIncome?.extra_amount ?? 0) : 0;
+  const extraNote = !showAllMonths ? String(currentMonthIncome?.extra_note ?? '') : '';
+  const totalMonthlyIncome = salary + thirteenthAmount + extraAmount;
+
+  const formatMoneyInput = (raw: string): string => {
+    const digits = raw.replace(/\D/g, '');
+    if (!digits) return '';
+    return formatCentsToInput(parseInt(digits, 10));
+  };
+
   const handleOpenSalaryEditor = () => {
+    setEditingExtra(false);
+    setEditingThirteenth(false);
     setSalaryInputDisplay(salary > 0 ? numberToInputDisplay(salary) : '');
     setEditingSalary(true);
   };
 
   const handleSalaryInputChange = (raw: string) => {
-    const digits = raw.replace(/\D/g, '');
-    if (!digits) {
-      setSalaryInputDisplay('');
-      return;
-    }
-    setSalaryInputDisplay(formatCentsToInput(parseInt(digits, 10)));
+    setSalaryInputDisplay(formatMoneyInput(raw));
   };
 
   const handleSaveSalary = async () => {
@@ -216,11 +263,149 @@ export function Dashboard({
     }
   };
 
+  const persistThirteenth = async (include: boolean, amount: number) => {
+    if (!isNovOrDec) return;
+    const safeAmount = include ? Math.max(0, Math.round(amount * 100) / 100) : 0;
+    const existing = monthlyIncomes[selectedPeriodPrefix] ?? {
+      month_key: selectedPeriodPrefix,
+      include_thirteenth: false,
+      thirteenth_amount: 0,
+      extra_amount: 0,
+      extra_note: '',
+    };
+
+    const nextRecord: MonthlyIncome = {
+      ...existing,
+      month_key: selectedPeriodPrefix,
+      include_thirteenth: include,
+      thirteenth_amount: safeAmount,
+    };
+
+    setSavingThirteenth(true);
+    try {
+      const updatedMap = saveUserMonthlyIncome(user.id, selectedPeriodPrefix, nextRecord);
+      setMonthlyIncomes(updatedMap);
+
+      if (isCloudMode) {
+        await saveFirestoreThirteenthSalary(
+          user.id,
+          selectedPeriodPrefix,
+          include,
+          safeAmount
+        );
+      }
+
+      setEditingThirteenth(false);
+      showToast(
+        include
+          ? `13º salário de ${formatCurrencyBRL(safeAmount)} incluído no mês.`
+          : '13º salário removido deste mês.'
+      );
+    } catch {
+      showToast('Não foi possível atualizar o 13º salário agora.');
+    } finally {
+      setSavingThirteenth(false);
+    }
+  };
+
+  const handleToggleThirteenthClick = async () => {
+    if (!isNovOrDec) return;
+    if (includeThirteenth) {
+      await persistThirteenth(false, 0);
+      return;
+    }
+    if (salary > 0) {
+      await persistThirteenth(true, Math.round((salary / 2) * 100) / 100);
+    } else {
+      setEditingSalary(false);
+      setEditingExtra(false);
+      setThirteenthAmountDisplay('');
+      setEditingThirteenth(true);
+    }
+  };
+
+  const handleOpenThirteenthEditor = () => {
+    setEditingSalary(false);
+    setEditingExtra(false);
+    setThirteenthAmountDisplay(
+      thirteenthAmount > 0 ? numberToInputDisplay(thirteenthAmount) : ''
+    );
+    setEditingThirteenth(true);
+  };
+
+  const handleSaveThirteenthCustom = async () => {
+    const val = parseCurrencyInputToNumber(thirteenthAmountDisplay);
+    if (val <= 0) {
+      await persistThirteenth(false, 0);
+      return;
+    }
+    await persistThirteenth(true, val);
+  };
+
+  const handleOpenExtraEditor = () => {
+    setEditingSalary(false);
+    setEditingThirteenth(false);
+    setExtraAmountDisplay(extraAmount > 0 ? numberToInputDisplay(extraAmount) : '');
+    setExtraNoteInput(extraNote);
+    setEditingExtra(true);
+  };
+
+  const handleSaveExtra = async (overrideAmount?: number) => {
+    if (showAllMonths) return;
+    const nextAmount =
+      overrideAmount !== undefined
+        ? overrideAmount
+        : parseCurrencyInputToNumber(extraAmountDisplay);
+    const nextNote = nextAmount > 0 ? extraNoteInput.trim().slice(0, 80) : '';
+
+    const existing = monthlyIncomes[selectedPeriodPrefix] ?? {
+      month_key: selectedPeriodPrefix,
+      include_thirteenth: false,
+      thirteenth_amount: 0,
+      extra_amount: 0,
+      extra_note: '',
+    };
+
+    const nextRecord: MonthlyIncome = {
+      ...existing,
+      month_key: selectedPeriodPrefix,
+      extra_amount: nextAmount,
+      extra_note: nextNote,
+    };
+
+    setSavingExtra(true);
+    try {
+      const updatedMap = saveUserMonthlyIncome(user.id, selectedPeriodPrefix, nextRecord);
+      setMonthlyIncomes(updatedMap);
+
+      if (isCloudMode) {
+        await saveFirestoreExtraIncome(
+          user.id,
+          selectedPeriodPrefix,
+          nextAmount,
+          nextNote
+        );
+      }
+
+      setEditingExtra(false);
+      showToast(
+        nextAmount > 0
+          ? `Renda extra de ${formatCurrencyBRL(nextAmount)} adicionada ao mês.`
+          : 'Renda extra removida deste mês.'
+      );
+    } catch {
+      showToast('Não foi possível salvar a renda extra agora.');
+    } finally {
+      setSavingExtra(false);
+    }
+  };
+
   useEffect(() => {
     setLoadError(null);
 
     if (!isCloudMode) {
       setCosts(getPreviewCosts(user.id));
+      setMonthlyIncomes(getUserMonthlyIncomes(user.id));
       setLoading(false);
       return;
     }
@@ -233,7 +418,12 @@ export function Dashboard({
       setLoading(true);
     }
 
-    const unsubscribe = subscribeUserCosts(
+    const cachedIncomes = getCachedMonthlyIncomes(user.id);
+    if (cachedIncomes) {
+      setMonthlyIncomes(cachedIncomes);
+    }
+
+    const unsubscribeCosts = subscribeUserCosts(
       user.id,
       (items) => {
         setCosts(items);
@@ -248,6 +438,16 @@ export function Dashboard({
       }
     );
 
+    const unsubscribeIncomes = subscribeMonthlyIncomes(
+      user.id,
+      (incomesMap) => {
+        setMonthlyIncomes(incomesMap);
+      },
+      () => {
+        // Keep cached/local monthly incomes silently on transient error
+      }
+    );
+
     void fetchFirestoreSalary(user.id)
       .then((cloudSalary) => {
         if (cloudSalary !== null && cloudSalary > 0) {
@@ -258,7 +458,10 @@ export function Dashboard({
         // Ignore silent salary read errors if user_settings doc doesn't exist yet
       });
 
-    return () => unsubscribe();
+    return () => {
+      unsubscribeCosts();
+      unsubscribeIncomes();
+    };
   }, [user.id, isCloudMode]);
 
   const handleSaveCost = async (input: FixedCostInput, existingId?: string) => {
@@ -466,12 +669,15 @@ export function Dashboard({
     }
   };
 
-  const selectedPeriodPrefix = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
-
   const periodCosts = useMemo(() => {
     if (showAllMonths) return costs;
-    return costs.filter((c) => c.due_date.startsWith(selectedPeriodPrefix));
-  }, [costs, showAllMonths, selectedPeriodPrefix]);
+    const monthItems = costs.filter((c) => c.due_date.startsWith(selectedPeriodPrefix));
+    if (fortnightFilter === 'todos') return monthItems;
+    return monthItems.filter((c) => {
+      const day = parseISODateParts(c.due_date).day;
+      return fortnightFilter === '1a' ? day <= 15 : day >= 16;
+    });
+  }, [costs, showAllMonths, selectedPeriodPrefix, fortnightFilter]);
 
   const typeScopedPeriodCosts = useMemo(() => {
     if (typeFilter === 'todos') return periodCosts;
@@ -483,7 +689,8 @@ export function Dashboard({
     let overdueCount = 0;
     let upcomingTotal = 0;
     let upcomingCount = 0;
-    let dueWithin7DaysCount = 0;
+    let dueWithin15DaysCount = 0;
+    let dueWithin15DaysTotal = 0;
     let paidMonthTotal = 0;
     let paidMonthCount = 0;
     let periodTotal = 0;
@@ -517,8 +724,9 @@ export function Dashboard({
       } else {
         upcomingTotal += cost.amount;
         upcomingCount += 1;
-        if (info.diffDays >= 0 && info.diffDays <= 7) {
-          dueWithin7DaysCount += 1;
+        if (info.diffDays >= 0 && info.diffDays <= 15) {
+          dueWithin15DaysCount += 1;
+          dueWithin15DaysTotal += cost.amount;
         }
       }
     }
@@ -530,7 +738,8 @@ export function Dashboard({
       overdueCount,
       upcomingTotal,
       upcomingCount,
-      dueWithin7DaysCount,
+      dueWithin15DaysCount,
+      dueWithin15DaysTotal,
       paidMonthTotal,
       paidMonthCount,
       periodTotal,
@@ -595,6 +804,11 @@ export function Dashboard({
       if (filterTab === 'todos') return true;
       if (filterTab === 'pagos') return cost.is_paid;
       if (filterTab === 'vencidos') return !cost.is_paid && cost.due_date < todayISO;
+      if (filterTab === 'vencimento_proximo') {
+        if (cost.is_paid) return false;
+        const info = getDueStatusInfo(cost, todayISO);
+        return info.diffDays >= 0 && info.diffDays <= 15;
+      }
       if (filterTab === 'a_vencer') return !cost.is_paid && cost.due_date >= todayISO;
       return true;
     });
@@ -603,16 +817,26 @@ export function Dashboard({
 
   const tabCounts = useMemo(() => {
     let overdue = 0;
+    let dueSoon15 = 0;
     let upcoming = 0;
     let paid = 0;
     for (const c of typeScopedPeriodCosts) {
-      if (c.is_paid) paid += 1;
-      else if (c.due_date < todayISO) overdue += 1;
-      else upcoming += 1;
+      if (c.is_paid) {
+        paid += 1;
+      } else if (c.due_date < todayISO) {
+        overdue += 1;
+      } else {
+        upcoming += 1;
+        const info = getDueStatusInfo(c, todayISO);
+        if (info.diffDays >= 0 && info.diffDays <= 15) {
+          dueSoon15 += 1;
+        }
+      }
     }
     return {
       todos: typeScopedPeriodCosts.length,
       vencidos: overdue,
+      vencimento_proximo: dueSoon15,
       a_vencer: upcoming,
       pagos: paid,
     };
@@ -626,8 +850,20 @@ export function Dashboard({
     return `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-10`;
   }, [showAllMonths, todayISO, selectedYear, selectedMonth, initialParts.year, initialParts.month]);
 
+  const fortnightSuffix =
+    !showAllMonths && fortnightFilter !== 'todos'
+      ? fortnightFilter === '1a'
+        ? ' · 1ª quinzena (1–15)'
+        : ' · 2ª quinzena (16–31)'
+      : '';
+
+  const periodLabel = showAllMonths
+    ? 'Todos os meses'
+    : `${formatMonthYearLabel(selectedYear, selectedMonth)}${fortnightSuffix}`;
+
   return (
-    <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0B1120] text-[#0F172A] dark:text-slate-100 transition-colors">
+    <>
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#0B1120] text-[#0F172A] dark:text-slate-100 transition-colors print:hidden">
       {/* Minimalist Top Header */}
       <header className="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
@@ -752,6 +988,16 @@ export function Dashboard({
 
             <button
               type="button"
+              onClick={() => setShowExportModal(true)}
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-3 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg hover:text-[#0F172A] dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
+              title="Exportar resumo minimalista para compartilhar ou imprimir"
+            >
+              <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Exportar</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setEditingCost(null);
                 setShowCostModal(true);
@@ -770,16 +1016,18 @@ export function Dashboard({
           className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-xl p-5 mb-4"
         >
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Left: Salary & Commitment Metric */}
+            {/* Left: Salary, 13th Salary (Nov/Dec), Extra Income & Commitment Metric */}
             <div className="lg:pr-6 lg:border-r border-slate-100 dark:border-slate-800">
-              <div className="flex items-center justify-between gap-3 mb-2.5">
+              <div className="flex items-center justify-between gap-3 mb-2">
                 <div className="flex items-baseline gap-2.5 flex-wrap">
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Salário base mensal
+                    {!showAllMonths && (thirteenthAmount > 0 || extraAmount > 0)
+                      ? 'Renda do mês'
+                      : 'Salário base mensal'}
                   </span>
-                  {!editingSalary && salary > 0 && (
+                  {!editingSalary && totalMonthlyIncome > 0 && (
                     <span className="text-base font-mono font-semibold text-[#0F172A] dark:text-slate-100 tabular-nums">
-                      {formatCurrencyBRL(salary)}
+                      {formatCurrencyBRL(totalMonthlyIncome)}
                     </span>
                   )}
                 </div>
@@ -795,6 +1043,119 @@ export function Dashboard({
                   </button>
                 )}
               </div>
+
+              {/* Monthly composition & quick income actions (13th in Nov/Dec + Extra in any month) */}
+              {!showAllMonths && !editingSalary && (
+                <div className="mb-3 space-y-2">
+                  {(thirteenthAmount > 0 || extraAmount > 0) && (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums leading-relaxed">
+                      {salary > 0 ? `Base ${formatCurrencyBRL(salary)}` : 'Sem salário base'}
+                      {thirteenthAmount > 0 && ` + 13º ${formatCurrencyBRL(thirteenthAmount)}`}
+                      {extraAmount > 0 &&
+                        ` + Extra ${formatCurrencyBRL(extraAmount)}${
+                          extraNote ? ` (${extraNote})` : ''
+                        }`}
+                    </p>
+                  )}
+
+                  {!editingExtra && !editingThirteenth && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                      {isNovOrDec && (
+                        includeThirteenth ? (
+                          <div className="inline-flex flex-wrap items-center gap-1.5 text-[11px]">
+                            <span className="font-medium text-[#15803D] dark:text-emerald-400">
+                              13º ativo:
+                            </span>
+                            {salary > 0 && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={savingThirteenth}
+                                  onClick={() =>
+                                    void persistThirteenth(
+                                      true,
+                                      Math.round((salary / 2) * 100) / 100
+                                    )
+                                  }
+                                  className={`px-1.5 py-0.5 rounded border transition-colors ${
+                                    Math.abs(thirteenthAmount - salary / 2) < 0.05
+                                      ? 'bg-[#F0FDF4] dark:bg-emerald-950/50 border-[#BBF7D0] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-medium'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  50%
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingThirteenth}
+                                  onClick={() => void persistThirteenth(true, salary)}
+                                  className={`px-1.5 py-0.5 rounded border transition-colors ${
+                                    Math.abs(thirteenthAmount - salary) < 0.05
+                                      ? 'bg-[#F0FDF4] dark:bg-emerald-950/50 border-[#BBF7D0] dark:border-emerald-800 text-[#15803D] dark:text-emerald-300 font-medium'
+                                      : 'border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  100%
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              disabled={savingThirteenth}
+                              onClick={handleOpenThirteenthEditor}
+                              className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200 transition-colors"
+                            >
+                              Valor
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingThirteenth}
+                              onClick={() => void persistThirteenth(false, 0)}
+                              className="text-slate-400 dark:text-slate-500 hover:text-[#DC2626] dark:hover:text-red-400 transition-colors ml-0.5"
+                            >
+                              Remover
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={savingThirteenth}
+                            onClick={() => void handleToggleThirteenthClick()}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#15803D] dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
+                          >
+                            <Plus className="w-3 h-3" aria-hidden="true" />
+                            <span>Incluir 13º salário</span>
+                          </button>
+                        )
+                      )}
+
+                      {isNovOrDec && (
+                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                          ·
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={handleOpenExtraEditor}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#15803D] dark:hover:text-emerald-400 transition-colors whitespace-nowrap"
+                      >
+                        {extraAmount > 0 ? (
+                          <>
+                            <Pencil className="w-3 h-3" aria-hidden="true" />
+                            <span>Editar renda extra</span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3 h-3" aria-hidden="true" />
+                            <span>Renda extra no mês</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {editingSalary ? (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -838,12 +1199,127 @@ export function Dashboard({
                     Cancelar
                   </button>
                 </div>
-              ) : salary > 0 ? (
+              ) : editingThirteenth ? (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div className="relative flex-1 min-w-[150px]">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-500 dark:text-slate-400 font-mono pointer-events-none">
+                      R$
+                    </span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      autoFocus
+                      aria-label="Valor do 13º salário em reais"
+                      placeholder="0,00"
+                      value={thirteenthAmountDisplay}
+                      onChange={(e) => setThirteenthAmountDisplay(formatMoneyInput(e.target.value))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSaveThirteenthCustom();
+                        } else if (e.key === 'Escape') {
+                          setEditingThirteenth(false);
+                        }
+                      }}
+                      className="w-full h-9 pl-9 pr-3 text-sm font-mono tabular-nums text-right bg-[#F8FAFC] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-slate-100 focus:outline-none focus:border-[#15803D] dark:focus:border-emerald-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={savingThirteenth}
+                    onClick={() => void handleSaveThirteenthCustom()}
+                    className="h-9 px-3.5 text-xs font-medium text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 transition-colors whitespace-nowrap"
+                  >
+                    {savingThirteenth ? 'Salvando...' : 'Aplicar 13º'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingThirteenth}
+                    onClick={() => setEditingThirteenth(false)}
+                    className="h-9 px-3 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              ) : editingExtra ? (
+                <div className="space-y-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 min-w-[140px]">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-slate-500 dark:text-slate-400 font-mono pointer-events-none">
+                        R$
+                      </span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoFocus
+                        aria-label="Valor extra no mês em reais"
+                        placeholder="0,00"
+                        value={extraAmountDisplay}
+                        onChange={(e) => setExtraAmountDisplay(formatMoneyInput(e.target.value))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveExtra();
+                          } else if (e.key === 'Escape') {
+                            setEditingExtra(false);
+                          }
+                        }}
+                        className="w-full h-9 pl-9 pr-3 text-sm font-mono tabular-nums text-right bg-[#F8FAFC] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-slate-100 focus:outline-none focus:border-[#15803D] dark:focus:border-emerald-500"
+                      />
+                    </div>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      aria-label="Descrição opcional da renda extra"
+                      placeholder="Motivo (opcional: bônus, freelance)"
+                      value={extraNoteInput}
+                      onChange={(e) => setExtraNoteInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleSaveExtra();
+                        } else if (e.key === 'Escape') {
+                          setEditingExtra(false);
+                        }
+                      }}
+                      className="flex-[1.3] min-w-[160px] h-9 px-3 text-xs bg-[#F8FAFC] dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-[#0F172A] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#15803D] dark:focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={savingExtra}
+                      onClick={() => void handleSaveExtra()}
+                      className="h-8 px-3 text-xs font-medium text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 transition-colors whitespace-nowrap"
+                    >
+                      {savingExtra ? 'Salvando...' : 'Salvar extra'}
+                    </button>
+                    {extraAmount > 0 && (
+                      <button
+                        type="button"
+                        disabled={savingExtra}
+                        onClick={() => void handleSaveExtra(0)}
+                        className="h-8 px-3 text-xs font-medium text-[#DC2626] dark:text-red-400 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-[#FEF2F2] dark:hover:bg-red-950/30 transition-colors whitespace-nowrap"
+                      >
+                        Remover extra
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={savingExtra}
+                      onClick={() => setEditingExtra(false)}
+                      className="h-8 px-3 text-xs font-medium text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              ) : totalMonthlyIncome > 0 ? (
                 (() => {
-                  const committedPct = (summary.periodTotal / salary) * 100;
-                  const fixedPct = (summary.fixedTotal / salary) * 100;
-                  const variablePct = (summary.variableTotal / salary) * 100;
-                  const freeBalance = salary - summary.periodTotal;
+                  const committedPct = (summary.periodTotal / totalMonthlyIncome) * 100;
+                  const fixedPct = (summary.fixedTotal / totalMonthlyIncome) * 100;
+                  const variablePct = (summary.variableTotal / totalMonthlyIncome) * 100;
+                  const freeBalance = totalMonthlyIncome - summary.periodTotal;
                   const barWidth = Math.min(100, Math.max(0, committedPct));
 
                   const isOverBudget = committedPct > 100;
@@ -863,7 +1339,7 @@ export function Dashboard({
                     : 'text-[#16A34A] dark:text-emerald-400';
 
                   const statusLabel = isOverBudget
-                    ? 'Acima do salário'
+                    ? 'Acima da renda'
                     : isCritical
                     ? 'Comprometimento crítico'
                     : isHigh
@@ -925,7 +1401,11 @@ export function Dashboard({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
                 <div className="flex items-baseline gap-2.5 flex-wrap">
                   <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    Total no período
+                    {!showAllMonths && fortnightFilter !== 'todos'
+                      ? fortnightFilter === '1a'
+                        ? 'Total (1ª quinzena · 1–15)'
+                        : 'Total (2ª quinzena · 16–31)'
+                      : 'Total no período'}
                   </span>
                   <span className="text-base font-mono font-semibold text-[#0F172A] dark:text-slate-100 tabular-nums">
                     {formatCurrencyBRL(summary.periodTotal)}
@@ -1019,7 +1499,7 @@ export function Dashboard({
           {/* Card 2: A Vencer */}
           <div
             className={`rounded-xl border p-5 transition-colors ${
-              summary.dueWithin7DaysCount > 0
+              summary.dueWithin15DaysCount > 0
                 ? 'bg-[#FFFBEB] dark:bg-amber-950/30 border-[#FDE68A] dark:border-amber-900/60'
                 : 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-slate-800'
             }`}
@@ -1028,7 +1508,7 @@ export function Dashboard({
               <div className="flex items-center gap-2">
                 <div
                   className={`w-7 h-7 rounded-lg flex items-center justify-center ${
-                    summary.dueWithin7DaysCount > 0
+                    summary.dueWithin15DaysCount > 0
                       ? 'bg-white dark:bg-amber-950/70 text-[#D97706] dark:text-amber-400 border border-[#FDE68A] dark:border-amber-900/60'
                       : 'bg-[#F8FAFC] dark:bg-slate-900 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-800'
                   }`}
@@ -1037,7 +1517,7 @@ export function Dashboard({
                 </div>
                 <span
                   className={`text-xs font-semibold ${
-                    summary.dueWithin7DaysCount > 0
+                    summary.dueWithin15DaysCount > 0
                       ? 'text-[#D97706] dark:text-amber-400'
                       : 'text-slate-600 dark:text-slate-300'
                   }`}
@@ -1056,18 +1536,18 @@ export function Dashboard({
             </p>
             <p
               className={`mt-1.5 text-xs ${
-                summary.dueWithin7DaysCount > 0
+                summary.dueWithin15DaysCount > 0
                   ? 'text-[#D97706] dark:text-amber-400 font-medium'
                   : 'text-slate-500 dark:text-slate-400'
               }`}
             >
-              {summary.dueWithin7DaysCount > 0
-                ? `${summary.dueWithin7DaysCount} ${
-                    summary.dueWithin7DaysCount === 1
-                      ? 'vence nos próximos 7 dias'
-                      : 'vencem nos próximos 7 dias'
-                  }`
-                : 'Nenhuma vence nos próximos 7 dias'}
+              {summary.dueWithin15DaysCount > 0
+                ? `${summary.dueWithin15DaysCount} ${
+                    summary.dueWithin15DaysCount === 1
+                      ? 'vence em até 15 dias'
+                      : 'vencem em até 15 dias'
+                  } (${formatCurrencyBRL(summary.dueWithin15DaysTotal)})`
+                : 'Nenhuma vence nos próximos 15 dias'}
             </p>
           </div>
 
@@ -1151,9 +1631,9 @@ export function Dashboard({
           {/* Left 8 Cols: Filters + Search + Ledger List + Monthly Recharts Bar Chart */}
           <div className="lg:col-span-8 space-y-6">
             <div className="space-y-4">
-              <div className="flex flex-col gap-3">
-                {/* Status Filter Tabs + Search Row */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col gap-2.5">
+                {/* Row 1: Status Filter Tabs + Search */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div
                     className="flex items-center gap-1 p-1 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto"
                     role="tablist"
@@ -1163,6 +1643,11 @@ export function Dashboard({
                       [
                         { id: 'todos', label: 'Todos', count: tabCounts.todos },
                         { id: 'vencidos', label: 'Vencidos', count: tabCounts.vencidos },
+                        {
+                          id: 'vencimento_proximo',
+                          label: 'Próx. 15 dias',
+                          count: tabCounts.vencimento_proximo,
+                        },
                         { id: 'a_vencer', label: 'A Vencer', count: tabCounts.a_vencer },
                         { id: 'pagos', label: 'Pagos', count: tabCounts.pagos },
                       ] as const
@@ -1175,7 +1660,7 @@ export function Dashboard({
                           role="tab"
                           aria-selected={active}
                           onClick={() => setFilterTab(tab.id)}
-                          className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                          className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
                             active
                               ? 'bg-[#0F172A] dark:bg-slate-100 text-white dark:text-[#0F172A]'
                               : 'text-slate-600 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-100 hover:bg-[#F8FAFC] dark:hover:bg-slate-800'
@@ -1187,50 +1672,79 @@ export function Dashboard({
                     })}
                   </div>
 
-                  {/* Type Filter (Todos / Fixos / Variáveis) + Search */}
-                  <div className="flex items-center gap-2">
+                  <div className="relative w-full sm:w-48 shrink-0">
+                    <Search
+                      className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Buscar..."
+                      aria-label="Buscar conta por nome ou categoria"
+                      className="w-full h-9 pl-8 pr-3 text-xs bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg text-[#0F172A] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#15803D] dark:focus:border-emerald-500 transition-colors"
+                    />
+                  </div>
+                </div>
+
+                {/* Row 2: Type Filter (Tudo / Fixos / Variáveis) + Fortnight Filter (1–15 / 16–31) */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div
+                    className="flex items-center gap-0.5 p-1 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shrink-0"
+                    role="group"
+                    aria-label="Filtrar por tipo de custo"
+                  >
+                    {(
+                      [
+                        { id: 'todos', label: 'Tudo' },
+                        { id: 'fixo', label: 'Fixos' },
+                        { id: 'variavel', label: 'Variáveis' },
+                      ] as const
+                    ).map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setTypeFilter(t.id)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                          typeFilter === t.id
+                            ? 'bg-slate-100 dark:bg-slate-800 text-[#0F172A] dark:text-slate-100'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {!showAllMonths && (
                     <div
                       className="flex items-center gap-0.5 p-1 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shrink-0"
                       role="group"
-                      aria-label="Filtrar por tipo de custo"
+                      aria-label="Filtrar por quinzena de pagamento (dias 15 e 30)"
                     >
                       {(
                         [
-                          { id: 'todos', label: 'Tudo' },
-                          { id: 'fixo', label: 'Fixos' },
-                          { id: 'variavel', label: 'Variáveis' },
+                          { id: 'todos', label: 'Mês todo' },
+                          { id: '1a', label: 'Dias 1–15' },
+                          { id: '2a', label: 'Dias 16–31' },
                         ] as const
-                      ).map((t) => (
+                      ).map((q) => (
                         <button
-                          key={t.id}
+                          key={q.id}
                           type="button"
-                          onClick={() => setTypeFilter(t.id)}
-                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                            typeFilter === t.id
+                          onClick={() => setFortnightFilter(q.id)}
+                          className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                            fortnightFilter === q.id
                               ? 'bg-slate-100 dark:bg-slate-800 text-[#0F172A] dark:text-slate-100'
                               : 'text-slate-500 dark:text-slate-400 hover:text-[#0F172A] dark:hover:text-slate-200'
                           }`}
                         >
-                          {t.label}
+                          {q.label}
                         </button>
                       ))}
                     </div>
-
-                    <div className="relative flex-1 sm:w-44">
-                      <Search
-                        className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                        aria-hidden="true"
-                      />
-                      <input
-                        type="search"
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="Buscar..."
-                        aria-label="Buscar conta por nome ou categoria"
-                        className="w-full h-9 pl-8 pr-3 text-xs bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg text-[#0F172A] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-[#15803D] dark:focus:border-emerald-500 transition-colors"
-                      />
-                    </div>
-                  </div>
+                  )}
                 </div>
               </div>
 
@@ -1604,6 +2118,24 @@ export function Dashboard({
           }}
         />
       )}
-    </div>
+      </div>
+
+      {/* Minimalist Export Modal (outside print:hidden so print layout renders cleanly) */}
+      {showExportModal && (
+        <ExportModal
+          periodLabel={periodLabel}
+          periodSlug={showAllMonths ? 'todos' : selectedPeriodPrefix}
+          typeFilter={typeFilter}
+          costs={sortFixedCostsByUrgency(typeScopedPeriodCosts, todayISO)}
+          todayISO={todayISO}
+          baseSalary={salary}
+          thirteenthAmount={thirteenthAmount}
+          extraAmount={extraAmount}
+          extraNote={extraNote}
+          onClose={() => setShowExportModal(false)}
+          onExported={showToast}
+        />
+      )}
+    </>
   );
 }
