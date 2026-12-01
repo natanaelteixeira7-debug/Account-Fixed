@@ -2127,6 +2127,9 @@ export function Dashboard({
           periodSlug={showAllMonths ? 'todos' : selectedPeriodPrefix}
           typeFilter={typeFilter}
           costs={sortFixedCostsByUrgency(typeScopedPeriodCosts, todayISO)}
+          allCosts={costs}
+          referenceYear={showAllMonths ? initialParts.year : selectedYear}
+          referenceMonth={showAllMonths ? initialParts.month : selectedMonth}
           todayISO={todayISO}
           baseSalary={salary}
           thirteenthAmount={thirteenthAmount}
